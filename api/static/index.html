@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>3GPP RAG</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: #0d1117;
+    color: #c9d1d9;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
+    font-size: 14px;
+    min-height: 100vh;
+    padding: 24px;
+  }
+
+  h1 { font-size: 20px; font-weight: 600; color: #e6edf3; margin-bottom: 24px; }
+  h2 { font-size: 14px; font-weight: 600; color: #8b949e; text-transform: uppercase;
+       letter-spacing: .06em; margin-bottom: 12px; }
+
+  .card {
+    background: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 8px;
+    padding: 20px;
+    margin-bottom: 20px;
+    max-width: 860px;
+  }
+
+  label { display: block; font-size: 12px; color: #8b949e; margin-bottom: 4px; }
+
+  input[type="text"], input[type="file"], textarea, select {
+    width: 100%;
+    background: #0d1117;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    color: #c9d1d9;
+    font-size: 13px;
+    padding: 7px 10px;
+    outline: none;
+    margin-bottom: 12px;
+  }
+  input[type="text"]:focus, textarea:focus { border-color: #388bfd; }
+  textarea { resize: vertical; min-height: 72px; font-family: inherit; }
+
+  .row { display: flex; gap: 12px; }
+  .row > * { flex: 1; }
+
+  button {
+    background: #238636;
+    border: 1px solid #2ea043;
+    border-radius: 6px;
+    color: #fff;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 500;
+    padding: 7px 16px;
+  }
+  button:hover { background: #2ea043; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.secondary {
+    background: #21262d;
+    border-color: #30363d;
+    color: #8b949e;
+  }
+  button.secondary:hover { background: #30363d; color: #c9d1d9; }
+
+  pre {
+    background: #0d1117;
+    border: 1px solid #21262d;
+    border-radius: 6px;
+    font-size: 12px;
+    max-height: 200px;
+    overflow-y: auto;
+    padding: 10px;
+    white-space: pre-wrap;
+    word-break: break-all;
+    margin-top: 12px;
+  }
+
+  #sources {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+    min-height: 24px;
+  }
+  .chip {
+    background: #1f3b6e;
+    border: 1px solid #388bfd;
+    border-radius: 12px;
+    color: #79c0ff;
+    font-size: 11px;
+    padding: 2px 10px;
+  }
+
+  #answer {
+    background: #0d1117;
+    border: 1px solid #21262d;
+    border-radius: 6px;
+    font-size: 13px;
+    line-height: 1.7;
+    min-height: 80px;
+    padding: 12px;
+    word-break: break-word;
+  }
+  #answer p  { margin: 0 0 10px; }
+  #answer p:last-child { margin-bottom: 0; }
+  #answer ul, #answer ol { padding-left: 20px; margin: 0 0 10px; }
+  #answer li { margin-bottom: 4px; }
+  #answer strong { color: #e6edf3; }
+  #answer code {
+    background: #21262d;
+    border-radius: 4px;
+    font-family: "SFMono-Regular", Consolas, monospace;
+    font-size: 12px;
+    padding: 1px 5px;
+  }
+  #answer pre {
+    background: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    font-size: 12px;
+    overflow-x: auto;
+    padding: 10px;
+    white-space: pre;
+    margin: 0 0 10px;
+    max-height: none;
+  }
+  #answer pre code { background: none; padding: 0; font-size: inherit; }
+  /* Plain-text during streaming */
+  #answer.streaming { white-space: pre-wrap; }
+
+  .spinner {
+    display: none;
+    width: 16px; height: 16px;
+    border: 2px solid #30363d;
+    border-top-color: #388bfd;
+    border-radius: 50%;
+    animation: spin .7s linear infinite;
+    margin-left: 8px;
+    vertical-align: middle;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .error-msg { color: #f85149; font-size: 12px; margin-top: 8px; }
+  .btn-row { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+
+  .force-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 12px;
+    font-size: 12px;
+    color: #8b949e;
+  }
+  .force-row input[type="checkbox"] { width: auto; margin: 0; }
+
+  /* Log panel */
+  #log-panel {
+    background: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 8px;
+    padding: 20px;
+    margin-bottom: 20px;
+    max-width: 860px;
+  }
+  .log-panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+  #log-entries {
+    background: #0d1117;
+    border: 1px solid #21262d;
+    border-radius: 6px;
+    font-size: 12px;
+    font-family: "SFMono-Regular", Consolas, monospace;
+    max-height: 260px;
+    overflow-y: auto;
+    padding: 10px;
+    min-height: 44px;
+  }
+  .log-entry {
+    padding: 1px 0;
+    line-height: 1.5;
+  }
+  .log-entry.log-info    { color: #8b949e; }
+  .log-entry.log-warning { color: #d29922; }
+  .log-entry.log-error   { color: #f85149; }
+  .log-empty { color: #484f58; font-style: italic; }
+</style>
+</head>
+<body>
+
+<h1>3GPP RAG</h1>
+
+<!-- ── Upload ── -->
+<div class="card">
+  <h2>Upload spec file</h2>
+
+  <label>File (.docx, .yaml, .yml, .zip)</label>
+  <input type="file" id="uploadFile" accept=".docx,.yaml,.yml,.zip">
+
+  <div class="row">
+    <div>
+      <label>Release</label>
+      <input type="text" id="uploadRelease" value="Rel-19" placeholder="Rel-19">
+    </div>
+    <div>
+      <label>Spec ID (required for DOCX)</label>
+      <input type="text" id="uploadSpecId" placeholder="e.g. 29.503">
+    </div>
+  </div>
+
+  <div class="force-row">
+    <input type="checkbox" id="uploadForce">
+    <label for="uploadForce" style="display:inline;margin:0">Force re-ingest (overwrite existing)</label>
+  </div>
+
+  <div class="btn-row">
+    <button id="uploadBtn" onclick="doUpload()">Upload</button>
+    <span class="spinner" id="uploadSpinner"></span>
+  </div>
+  <div class="error-msg" id="uploadError"></div>
+  <pre id="uploadResult" style="display:none"></pre>
+</div>
+
+<!-- ── Ask ── -->
+<div class="card">
+  <h2>Ask a question</h2>
+
+  <label>Question</label>
+  <textarea id="question" placeholder="e.g. What are the mandatory fields of UeContextId?"></textarea>
+
+  <div class="row">
+    <div>
+      <label>Release</label>
+      <input type="text" id="askRelease" value="Rel-19" placeholder="Rel-19">
+    </div>
+  </div>
+
+  <div class="btn-row">
+    <button id="askBtn" onclick="doAsk()">Ask</button>
+    <span class="spinner" id="askSpinner"></span>
+  </div>
+  <div class="error-msg" id="askError"></div>
+
+  <div id="sources"></div>
+  <div id="answer"></div>
+</div>
+
+<!-- ── Pipeline Logs ── -->
+<div id="log-panel">
+  <div class="log-panel-header">
+    <h2 style="margin:0">Pipeline Logs</h2>
+    <button class="secondary" onclick="clearLogs()">Clear</button>
+  </div>
+  <div id="log-entries">
+    <div class="log-empty">Logs will appear here during upload and ask operations.</div>
+  </div>
+</div>
+
+<script>
+// ── Markdown renderer ─────────────────────────────────────────────────────────
+function renderMarkdown(text) {
+  // Escape HTML in raw text first
+  const esc = s => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+  // Fenced code blocks ```lang\n...\n```
+  text = text.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) =>
+    `<pre><code>${esc(code.trimEnd())}</code></pre>`
+  );
+
+  // Inline code `...`
+  text = text.replace(/`([^`\n]+)`/g, (_, c) => `<code>${esc(c)}</code>`);
+
+  // Bold+italic ***...*** or ___...___
+  text = text.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>');
+  // Bold **...** or __...__
+  text = text.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+  text = text.replace(/__(.+?)__/g, '<strong>$1</strong>');
+  // Italic *...* or _..._  (but not inside words)
+  text = text.replace(/(?<!\w)\*([^*\n]+)\*(?!\w)/g, '<em>$1</em>');
+
+  // Process line by line for lists and paragraphs
+  const lines = text.split('\n');
+  const out = [];
+  let inUl = false, inOl = false, inPre = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+
+    // Preserve pre blocks (already converted above to HTML)
+    if (line.startsWith('<pre>')) { inPre = true; }
+    if (inPre) { out.push(line); if (line.includes('</pre>')) inPre = false; continue; }
+
+    // Unordered list: * item or - item
+    const ulMatch = line.match(/^[ \t]*[-*]\s+(.+)/);
+    // Ordered list: 1. item
+    const olMatch = line.match(/^[ \t]*\d+\.\s+(.+)/);
+
+    if (ulMatch) {
+      if (!inUl) { if (inOl) { out.push('</ol>'); inOl = false; } out.push('<ul>'); inUl = true; }
+      out.push(`<li>${ulMatch[1]}</li>`);
+    } else if (olMatch) {
+      if (!inOl) { if (inUl) { out.push('</ul>'); inUl = false; } out.push('<ol>'); inOl = true; }
+      out.push(`<li>${olMatch[1]}</li>`);
+    } else {
+      if (inUl) { out.push('</ul>'); inUl = false; }
+      if (inOl) { out.push('</ol>'); inOl = false; }
+      if (line.trim() === '') {
+        out.push('');
+      } else {
+        out.push(`<p>${line}</p>`);
+      }
+    }
+  }
+  if (inUl) out.push('</ul>');
+  if (inOl) out.push('</ol>');
+
+  return out.join('\n');
+}
+
+// ── Log panel ─────────────────────────────────────────────────────────────────
+function appendLog(dataStr, defaultLevel) {
+  const entries = document.getElementById('log-entries');
+  // Remove placeholder text on first real entry
+  const empty = entries.querySelector('.log-empty');
+  if (empty) empty.remove();
+
+  let ts = '', msg = dataStr, level = defaultLevel || 'INFO';
+  try {
+    const obj = JSON.parse(dataStr);
+    ts    = obj.ts    || '';
+    msg   = obj.msg   || dataStr;
+    level = (obj.level || defaultLevel || 'INFO').toUpperCase();
+  } catch (_) { /* raw string — use defaultLevel */ }
+
+  const div = document.createElement('div');
+  div.className = `log-entry log-${level.toLowerCase()}`;
+  div.textContent = ts ? `[${ts}] ${msg}` : msg;
+  entries.appendChild(div);
+  entries.scrollTop = entries.scrollHeight;
+}
+
+function clearLogs() {
+  const entries = document.getElementById('log-entries');
+  entries.innerHTML = '<div class="log-empty">Logs will appear here during upload and ask operations.</div>';
+}
+
+// ── Upload (SSE stream) ───────────────────────────────────────────────────────
+async function doUpload() {
+  const fileInput = document.getElementById('uploadFile');
+  const release   = document.getElementById('uploadRelease').value.trim() || 'Rel-19';
+  const specId    = document.getElementById('uploadSpecId').value.trim();
+  const force     = document.getElementById('uploadForce').checked;
+  const btn       = document.getElementById('uploadBtn');
+  const spinner   = document.getElementById('uploadSpinner');
+  const result    = document.getElementById('uploadResult');
+  const errDiv    = document.getElementById('uploadError');
+
+  if (!fileInput.files.length) { errDiv.textContent = 'Select a file first.'; return; }
+
+  errDiv.textContent = '';
+  result.style.display = 'none';
+  btn.disabled = true;
+  spinner.style.display = 'inline-block';
+  appendLog(`Starting upload: ${fileInput.files[0].name}`);
+
+  const fd = new FormData();
+  fd.append('file', fileInput.files[0]);
+  fd.append('release', release);
+  fd.append('spec_id', specId);
+  fd.append('force', force ? 'true' : 'false');
+
+  try {
+    const response = await fetch('/ingest/stream', { method: 'POST', body: fd });
+
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({}));
+      errDiv.textContent = err.detail || `HTTP ${response.status}`;
+      return;
+    }
+
+    const reader  = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '', eventType = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+
+      for (const line of lines) {
+        if (line.startsWith('event: ')) {
+          eventType = line.slice(7).trim();
+        } else if (line.startsWith('data: ')) {
+          const data = line.slice(6).replace(/\r$/, '');
+          if (eventType === 'log') {
+            appendLog(data);
+          } else if (eventType === 'done') {
+            try {
+              const summary = JSON.parse(data);
+              result.textContent = JSON.stringify(summary, null, 2);
+              result.style.display = 'block';
+              appendLog(`Done — chunks: ${summary.chunks_created}, endpoints: ${summary.endpoints_stored}, time: ${summary.duration_seconds}s`);
+              document.getElementById('askRelease').value = release;
+            } catch (_) {}
+            spinner.style.display = 'none';
+            btn.disabled = false;
+          } else if (eventType === 'error') {
+            try { errDiv.textContent = JSON.parse(data).message || data; } catch (_) { errDiv.textContent = data; }
+            appendLog(`Error: ${data}`, 'ERROR');
+          }
+          eventType = '';
+        }
+      }
+    }
+  } catch (e) {
+    errDiv.textContent = String(e);
+    appendLog(`Upload failed: ${e}`, 'ERROR');
+  } finally {
+    spinner.style.display = 'none';
+    btn.disabled = false;
+  }
+}
+
+// ── Ask (SSE via fetch + ReadableStream) ──────────────────────────────────────
+async function doAsk() {
+  const question = document.getElementById('question').value.trim();
+  const release  = document.getElementById('askRelease').value.trim() || 'Rel-19';
+  const btn      = document.getElementById('askBtn');
+  const spinner  = document.getElementById('askSpinner');
+  const errDiv   = document.getElementById('askError');
+  const answer   = document.getElementById('answer');
+  const sources  = document.getElementById('sources');
+
+  if (!question) { errDiv.textContent = 'Enter a question.'; return; }
+
+  errDiv.textContent = '';
+  answer.textContent = '';
+  answer.className = 'streaming';
+  sources.innerHTML  = '';
+  btn.disabled = true;
+  spinner.style.display = 'inline-block';
+  appendLog(`Question: "${question.length > 80 ? question.slice(0, 80) + '…' : question}"`);
+
+  let firstToken = true;
+  let rawAnswer = '';
+
+  try {
+    const response = await fetch('/ask/stream', {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ question, release }),
+    });
+
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({}));
+      errDiv.textContent = err.detail || `HTTP ${response.status}`;
+      return;
+    }
+
+    const reader  = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '', eventType = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+
+      for (const line of lines) {
+        if (line.startsWith('event: ')) {
+          eventType = line.slice(7).trim();
+        } else if (line.startsWith('data: ')) {
+          const data = line.slice(6).replace(/\r$/, '');
+          if (eventType === 'log') {
+            appendLog(data);
+          } else if (eventType === 'sources') {
+            renderSources(JSON.parse(data));
+          } else if (eventType === 'token') {
+            if (firstToken) {
+              spinner.style.display = 'none';
+              firstToken = false;
+            }
+            rawAnswer += data;
+            answer.textContent = rawAnswer;  // plain text during stream
+          } else if (eventType === 'done') {
+            // Render final answer as formatted markdown
+            if (rawAnswer) {
+              answer.className = '';
+              answer.innerHTML = renderMarkdown(rawAnswer);
+            }
+            spinner.style.display = 'none';
+            btn.disabled = false;
+          } else if (eventType === 'error') {
+            const msg = JSON.parse(data).message || 'Unknown error';
+            errDiv.textContent = msg;
+            appendLog(`LLM error: ${msg}`);
+            spinner.style.display = 'none';
+            btn.disabled = false;
+          }
+          eventType = '';
+        }
+      }
+    }
+  } catch (e) {
+    errDiv.textContent = String(e);
+  } finally {
+    spinner.style.display = 'none';
+    btn.disabled = false;
+  }
+}
+
+function renderSources(sourceList) {
+  const bar = document.getElementById('sources');
+  bar.innerHTML = '';
+  for (const s of sourceList) {
+    const chip = document.createElement('span');
+    chip.className = 'chip';
+    chip.textContent = `§${s.clause_id}`;
+    chip.title = s.spec_id ? `TS ${s.spec_id} — clause ${s.clause_id}` : s.clause_id;
+    bar.appendChild(chip);
+  }
+}
+
+// Allow Ctrl+Enter / Cmd+Enter to submit question
+document.getElementById('question').addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') doAsk();
+});
+</script>
+</body>
+</html>
