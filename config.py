@@ -9,7 +9,7 @@ LLM_BASE_URL    = os.getenv("LLM_BASE_URL",    "http://192.168.1.80:8080/openai"
 LLM_MODEL       = os.getenv("LLM_MODEL",       "google/gemma-4-e4b")
 LLM_MAX_TOKENS  = int(os.getenv("LLM_MAX_TOKENS",  "800"))
 LLM_TEMPERATURE = float(os.getenv("LLM_TEMPERATURE", "0.1"))
-API_KEY         = os.getenv("API_KEY", "your-api-key-here")
+API_KEY         = os.getenv("API_KEY")
 
 # ── Embedding (local sentence-transformers — no rate limits, 768-dim) ────────────
 EMBED_MODEL      = os.getenv("EMBED_MODEL", "all-mpnet-base-v2")
@@ -26,7 +26,7 @@ MAX_CONTEXT_TOKENS = int(os.getenv("MAX_CONTEXT_TOKENS",  "1800"))
 
 # ── Storage ───────────────────────────────────────────────────────────────────
 CHROMA_PATH = os.getenv("CHROMA_PATH", "./data/chroma_db")
-DB_URL      = os.getenv("DB_URL", "postgresql+asyncpg://user:password@localhost:5432/specdb")
+DB_URL      = os.getenv("DB_URL")
 
 # ── Prompt ────────────────────────────────────────────────────────────────────
 SYSTEM_PROMPT = (
