@@ -76,8 +76,6 @@ def assemble_context(
 
 def build_prompt(context: str, question: str) -> str:
     return (
-        f"{config.SYSTEM_PROMPT}\n\n"
-        f"Context:\n{context}\n\n"
-        f"Question: {question}\n\n"
-        f"Answer:"
+        f"{config.SYSTEM_PROMPT.format(context=context)}\n\n"
+        f"Question: {question}\n\nAnswer:"
     )

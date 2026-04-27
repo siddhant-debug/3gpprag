@@ -33,13 +33,14 @@ async def stream_llm(prompt: str) -> AsyncGenerator[str, None]:
     headers = {"Authorization": f"Bearer {config.API_KEY}"}
 
     try:
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        timeout = httpx.Timeout(connect=10.0, read=300.0, write=30.0, pool=10.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
             async with client.stream("POST", url, json=payload, headers=headers) as response:
                 if response.status_code == 400:
                     body = await response.aread()
                     decoded = body.decode(errors="replace")
                     lower = decoded.lower()
-                    if any(kw in lower for kw in ("n_ctx", "context_length", "too long", "exceed")):
+                    if any(kw in lower for kw in ("n_ctx", "context_length", "context length", "too long", "prompt too long", "exceed")):
                         raise LLMOverflowError(decoded[:300])
                     raise LLMError(f"HTTP 400: {decoded[:300]}")
 

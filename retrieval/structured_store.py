@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -269,17 +270,18 @@ async def persist_cross_refs(refs: list[dict], session: AsyncSession) -> int:
     """Bulk-insert cross references. Returns count inserted."""
     if not refs:
         return 0
-    rows = [
-        CrossRef(
-            source_spec_id   = r["source_spec"],
-            source_clause_id = r.get("source_clause"),
-            target_spec_id   = r["target_spec"],
-            target_clause_id = r.get("target_clause"),
-            context_snippet  = r.get("raw_text"),
-        )
+    values = [
+        {
+            "source_spec_id":   r["source_spec"],
+            "source_clause_id": r.get("source_clause"),
+            "target_spec_id":   r["target_spec"],
+            "target_clause_id": r.get("target_clause"),
+            "context_snippet":  r.get("raw_text"),
+        }
         for r in refs
     ]
-    session.add_all(rows)
+    stmt = pg_insert(CrossRef).values(values).on_conflict_do_nothing(constraint='uq_cross_ref')
+    await session.execute(stmt)
     await session.commit()
-    logger.info("persist_cross_refs: %d refs stored", len(rows))
-    return len(rows)
+    logger.info("persist_cross_refs: %d refs stored (duplicates skipped)", len(values))
+    return len(values)

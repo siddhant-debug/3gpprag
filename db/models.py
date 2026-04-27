@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, ForeignKey, Integer, Text
+from sqlalchemy import Boolean, ForeignKey, Integer, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from db.base import Base
@@ -63,6 +63,13 @@ class Endpoint(Base):
 
 class CrossRef(Base):
     __tablename__ = "cross_refs"
+    __table_args__ = (
+        UniqueConstraint(
+            'source_spec_id', 'source_clause_id',
+            'target_spec_id', 'target_clause_id',
+            name='uq_cross_ref',
+        ),
+    )
 
     id:               Mapped[int]      = mapped_column(Integer, primary_key=True, autoincrement=True)
     source_spec_id:   Mapped[str]      = mapped_column(Text, nullable=False, index=True)

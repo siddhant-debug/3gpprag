@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import tempfile
@@ -20,7 +19,7 @@ from parsers.chunker import chunk_clauses
 from parsers.docx_parser import parse_docx
 from parsers.yaml_parser import parse_yaml, ParsedYaml
 from parsers.zip_handler import extract_and_route
-from retrieval.embedder import EmbedError, _encode_sync, embed_chunks
+from retrieval.embedder import EmbedError, embed_chunks, embed_texts
 from retrieval.structured_store import persist_cross_refs, persist_yaml
 from retrieval.vector_store import get_collection, upsert_chunks
 
@@ -338,17 +337,13 @@ async def _stream_docx(
 
         batch_size = config.EMBED_BATCH_SIZE
         n_batches = max(1, (len(chunks) + batch_size - 1) // batch_size)
-        loop = asyncio.get_event_loop()
         chunks_with_emb: list[tuple] = []
 
         for batch_num, start in enumerate(range(0, len(chunks), batch_size), 1):
             batch = chunks[start:start + batch_size]
             texts = [f"Clause {c.clause_id}: {c.clause_title}\n\n{c.text}" for c in batch]
             yield _log(f"Embedding {len(chunks)} chunks (batch {batch_num}/{n_batches})...")
-            vectors = await loop.run_in_executor(None, _encode_sync, texts)
-            if vectors and len(vectors[0]) != config.EMBED_DIM:
-                yield _log(f"Embedding dimension mismatch: expected {config.EMBED_DIM}, got {len(vectors[0])}", "ERROR")
-                return
+            vectors = await embed_texts(texts)
             chunks_with_emb.extend(zip(batch, vectors))
 
         collection = get_collection(release)
@@ -440,7 +435,6 @@ async def _stream_zip(
             for c in clauses:
                 by_spec.setdefault(c.spec_id, []).append(c)
 
-            loop = asyncio.get_event_loop()
             batch_size = config.EMBED_BATCH_SIZE
 
             for sid, spec_clauses in by_spec.items():
@@ -462,7 +456,7 @@ async def _stream_zip(
                     texts = [f"Clause {c.clause_id}: {c.clause_title}\n\n{c.text}" for c in batch]
                     yield _log(f"{sid}: embedding batch {batch_num}/{n_batches}...")
                     try:
-                        vectors = await loop.run_in_executor(None, _encode_sync, texts)
+                        vectors = await embed_texts(texts)
                     except Exception as exc:
                         yield _log(f"{sid}: embedding failed: {exc}", "ERROR")
                         embed_ok = False

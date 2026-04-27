@@ -35,6 +35,15 @@ _TOKEN_SPLIT_RE  = re.compile(r'[^a-zA-Z0-9]')
 _bm25_index:  dict[str, BM25Okapi]   = {}
 _bm25_ids:    dict[str, list[str]]   = {}   # collection → chunk_ids (same order as corpus)
 
+_chroma_client: chromadb.PersistentClient | None = None
+
+
+def _get_client() -> chromadb.PersistentClient:
+    global _chroma_client
+    if _chroma_client is None:
+        _chroma_client = chromadb.PersistentClient(path=config.CHROMA_PATH)
+    return _chroma_client
+
 
 # ── Collection management ─────────────────────────────────────────────────────
 
@@ -52,7 +61,7 @@ def get_collection(release: str) -> Collection:
     doesn't silently mix incompatible vectors.
     """
     name   = _collection_name(release)
-    client = chromadb.PersistentClient(path=config.CHROMA_PATH)
+    client = _get_client()
     col    = client.get_or_create_collection(
         name=name,
         metadata={
@@ -247,7 +256,7 @@ def rebuild_all_bm25() -> int:
     from pathlib import Path
     if not Path(config.CHROMA_PATH).exists():
         return 0
-    client = chromadb.PersistentClient(path=config.CHROMA_PATH)
+    client = _get_client()
     cols   = client.list_collections()
     for col in cols:
         _rebuild_bm25(col)

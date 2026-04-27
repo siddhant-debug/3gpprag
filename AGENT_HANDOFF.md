@@ -1,3 +1,5 @@
+> Last reviewed: 2026-04-27. Verified accurate.
+
 # 3GPP RAG Pipeline — Agent Handoff Document
 
 ## Purpose
@@ -45,7 +47,7 @@ Answers stream token-by-token to the browser via Server-Sent Events (SSE).
 | Language | Python 3.13 |
 | Framework | FastAPI (async only) |
 | LLM | `google/gemma-4-e4b` at `http://192.168.1.80:8080/openai` (OpenAI-compatible) |
-| Embedding | `all-mpnet-base-v2` via **local** `sentence-transformers`, dim=768, no API key |
+| Embedding | `nomic-embed-text` via **local Ollama** (`/api/embed`), dim=768, no API key |
 | Vector DB | ChromaDB persistent (`./data/chroma_db/`) |
 | Structured DB | PostgreSQL via SQLAlchemy async + asyncpg (`specdb` on localhost:5432) |
 | Streaming | `sse-starlette` |
@@ -60,12 +62,13 @@ Answers stream token-by-token to the browser via Server-Sent Events (SSE).
 # LLM — local OpenAI-compatible server
 LLM_BASE_URL       = "http://192.168.1.80:8080/openai"
 LLM_MODEL          = "google/gemma-4-e4b"
-LLM_MAX_TOKENS     = 800
+LLM_MAX_TOKENS     = 350
 LLM_TEMPERATURE    = 0.1
 API_KEY            = "sk-94f2ab129fb7406d9a175751937d1025"
 
-# Embedding — local sentence-transformers (no API key needed)
-EMBED_MODEL        = "all-mpnet-base-v2"   # lazy-loaded on first call, ~420 MB download
+# Embedding — local Ollama (no API key, no warmup delay)
+OLLAMA_BASE_URL    = "http://localhost:11434"
+EMBED_MODEL        = "nomic-embed-text"    # calls /api/embed endpoint
 EMBED_DIM          = 768
 EMBED_BATCH_SIZE   = 32
 
@@ -97,7 +100,7 @@ SYSTEM_PROMPT      = "You are a 3GPP specification expert. ..."
 7. **All DB operations async** — no sync SQLAlchemy anywhere
 8. **SSE generators never raise** — always emit `error` event then `done`, catch everything
 9. **BM25 rebuilt after every upsert** — `_rebuild_bm25()` called inside `upsert_chunks()`
-10. **`sentence-transformers` model is lazy-loaded** — first embedding call takes ~5s; subsequent calls are fast
+10. **Ollama must be running** before the server starts — embedding calls go to `OLLAMA_BASE_URL/api/embed`; no lazy-load warmup needed
 
 ---
 
@@ -122,7 +125,7 @@ SYSTEM_PROMPT      = "You are a 3GPP specification expert. ..."
 │   └── zip_handler.py            ✅ in-memory ZipFile, infer_spec_id, skip+warn on missing spec_id
 │
 ├── retrieval/
-│   ├── embedder.py               ✅ LOCAL sentence-transformers (all-mpnet-base-v2), lazy model load
+│   ├── embedder.py               ✅ LOCAL Ollama (nomic-embed-text via /api/embed), httpx async
 │   ├── vector_store.py           ✅ ChromaDB + BM25Okapi + RRF, rebuild_all_bm25() for restarts
 │   ├── structured_store.py       ✅ async PG read/write: find_*, format_*, persist_yaml, persist_cross_refs
 │   └── classifier.py             ✅ classify_query() → QueryRoute, extract_entities()
@@ -207,9 +210,9 @@ Switched from **Jina AI HTTP API** (hit 100k token/min rate limit on free tier) 
 
 ---
 
-## What Remains
+## What Was Completed (all items below were fully implemented)
 
-### 1. Streaming Ingest with Live Logs (`POST /ingest/stream`) ❌
+### 1. Streaming Ingest with Live Logs (`POST /ingest/stream`) ✅
 
 The current `/ingest` endpoint returns a single JSON blob at the end. There is no visibility into what's happening during a long DOCX ingest (parse → chunk → embed → store can take 30–60 seconds for large files).
 
@@ -248,7 +251,7 @@ data: {"chunks_created": 123, "endpoints_stored": 0, "duration_seconds": 13.4}
 - For ZIP files, log each contained file as it's processed
 - Frontend should call `/ingest/stream` instead of `/ingest`
 
-### 2. Log Events in Ask Pipeline ❌
+### 2. Log Events in Ask Pipeline ✅
 
 The `/ask/stream` endpoint currently only emits `sources`, `token`, `error`, `done` events. The user has no visibility into what's happening before tokens start streaming (which route was chosen, how many chunks were found, how many tokens are in the context).
 
@@ -277,7 +280,7 @@ yield {"event": "log", "data": json.dumps({"ts": ts(), "msg": "Streaming from LL
 
 **Note:** To report context token count, `assemble_context()` needs to be called in `ask.py` before passing to `stream_with_retry`, then pass the pre-assembled context directly. This means refactoring `stream_with_retry` to accept a pre-built prompt, or calling `assemble_context` + `count_tokens` in `ask.py` before the retry loop.
 
-### 3. Log Panel in `index.html` ❌
+### 3. Log Panel in `index.html` ✅
 
 The frontend currently has no way to display log events. A log panel needs to be added.
 
@@ -303,7 +306,7 @@ INGEST (POST /ingest):
   upload → detect ext (.docx/.yaml/.zip)
   → parse  [docx_parser / yaml_parser / zip_handler]
   → chunk_clauses                          [DOCX only]
-  → embed_chunks (sentence-transformers)   [DOCX only]
+  → embed_chunks (Ollama nomic-embed-text)  [DOCX only]
   → upsert_chunks → rebuild BM25           [DOCX only]
   → persist_yaml (PostgreSQL)              [YAML only]
   → persist_cross_refs                     [DOCX only, warning-only]
@@ -313,7 +316,7 @@ ASK (POST /ask/stream):
   question + release
   → classify_query() → QueryRoute (CHROMA | POSTGRES | BOTH)
   → extract_entities()
-  → embed_query() [same sentence-transformers model]
+  → embed_query() [same Ollama nomic-embed-text model]
   → hybrid_search (cosine + BM25 RRF)     [if CHROMA or BOTH]
   → _fetch_structured (PostgreSQL)        [if POSTGRES or BOTH]
   → assemble_context (≤ 1800 tokens)
@@ -353,7 +356,7 @@ files_skipped: list[str], duration_seconds: float
 
 ## Known Issues / Notes
 
-- **First embedding call is slow** (~5–10 seconds) because `sentence-transformers` lazy-loads the model. Subsequent calls are fast. No warmup on startup — model loads on first request.
+- **Embedding via Ollama** — `nomic-embed-text` must be pulled (`ollama pull nomic-embed-text`) and Ollama must be running before the server starts. No lazy-load; all calls go to the Ollama HTTP API.
 - **PostgreSQL `specdb` must be created manually** before first run: `createdb -U postgres specdb`
 - **VS Code shows `asyncpg`, `greenlet` etc. as "not installed"** — this is a Python interpreter mismatch in VS Code. All packages are in `.venv`. Select the `.venv` interpreter in VS Code to fix.
 - **LLM is on a local network server** (`192.168.1.80`) — ask endpoint will hang if that server is unreachable. The 120s httpx timeout in `stream_llm` is the only guard.

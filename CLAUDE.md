@@ -44,7 +44,7 @@ ZIP files route internally to both paths via `parsers/zip_handler.py`.
 classify_query()  →  QueryRoute (CHROMA | POSTGRES | BOTH)
 embed_query()     →  hybrid_search() [cosine + BM25 RRF, if CHROMA/BOTH]
 _fetch_structured()              [if POSTGRES/BOTH]
-assemble_context()  ≤ 1800 tokens
+assemble_context()  ≤ MAX_CONTEXT_TOKENS (default 4000)  # Note: actual value controlled by MAX_CONTEXT_TOKENS in .env
 build_prompt()
 stream_with_retry()  →  SSE tokens
 ```
@@ -54,7 +54,7 @@ stream_with_retry()  →  SSE tokens
 ### Token budget rules (never violate)
 
 - All token counting uses `generation/assembler.py:count_tokens()` (tiktoken cl100k_base). Do not use word-split estimates anywhere.
-- `MAX_CONTEXT_TOKENS = 1800` enforced by `assemble_context()` before every LLM call.
+- `MAX_CONTEXT_TOKENS = 4000` (default) enforced by `assemble_context()` before every LLM call. # Note: actual value controlled by MAX_CONTEXT_TOKENS in .env
 - `LLM_MAX_TOKENS = 800` hard ceiling; context window is 4096 total.
 - `MAX_CHUNK_TOKENS = 350` per stored chunk, counted at ingest time.
 
@@ -64,7 +64,7 @@ One collection per 3GPP release: `"Rel-19"` → collection name `"rel19"`. Never
 
 ### Embedding model
 
-Jina AI `jina-embeddings-v2-base-en` via `https://api.jina.ai/v1` (768-dim, OpenAI-compatible API). Requires `EMBED_API_KEY` in `.env`. The LLM (`google/gemma-4-e4b`) runs on a separate local server (`LLM_BASE_URL`) authenticated by `API_KEY`.
+Local Ollama model `nomic-embed-text` (768-dim, no API key, no rate limits). Calls `OLLAMA_BASE_URL/api/embed` via httpx — no Python model load, no warmup delay. Ollama must be running before the server starts. The LLM runs via `LLM_BASE_URL` (OpenAI-compatible endpoint) authenticated by `API_KEY`.
 
 ### Streaming contract (`stream_with_retry`)
 
