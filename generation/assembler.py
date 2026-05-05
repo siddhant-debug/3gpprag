@@ -19,6 +19,10 @@ def assemble_context(
 ) -> tuple[str, list[dict]]:
     """Fill context up to max_tokens. Semantic chunks first, structured text second.
 
+    Chunks that carry graph_distance=0 (seeds) are packed before graph_distance=1
+    neighbours. Neighbour chunks are prefixed with a provenance label:
+        [Referenced via {graph_rel} from {source_clause}]
+
     Format per chunk:
         [{spec_id} — {clause_id} — {clause_title}]
         {text}
@@ -31,16 +35,30 @@ def assemble_context(
         context_string:  assembled text to pass to build_prompt()
         included_chunks: subset of chroma_chunks actually included (for citation)
     """
+    # Sort: distance=0 seeds first, then distance=1 neighbours (preserving original order
+    # within each group so RRF ranking is respected).
+    seeds     = [c for c in chroma_chunks if c.get("graph_distance", 0) == 0]
+    neighbors = [c for c in chroma_chunks if c.get("graph_distance", 0) > 0]
+    ordered   = seeds + neighbors
+
     parts: list[str] = []
     included: list[dict] = []
     used = 0
 
-    for chunk in chroma_chunks:
-        block = (
-            f"[{chunk['spec_id']} — {chunk['clause_id']} — {chunk['clause_title']}]\n"
-            f"{chunk['text']}\n"
-            f"---"
-        )
+    for chunk in ordered:
+        distance = chunk.get("graph_distance", 0)
+        rel      = chunk.get("graph_rel", "")
+        source   = chunk.get("graph_source", "")
+
+        header = f"[{chunk['spec_id']} — {chunk['clause_id']} — {chunk['clause_title']}]"
+        if distance > 0 and rel and rel not in ("seed", "graph_seed"):
+            provenance = f"[Referenced via {rel}"
+            if source:
+                provenance += f" from {source}"
+            provenance += "]"
+            header = f"{provenance}\n{header}"
+
+        block = f"{header}\n{chunk['text']}\n---"
         block_tokens = count_tokens(block)
 
         if used + block_tokens <= max_tokens:

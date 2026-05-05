@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from datetime import datetime
 from typing import AsyncGenerator
 
@@ -49,34 +50,88 @@ class AskRequest(BaseModel):
 async def ask_stream(req: AskRequest, db: AsyncSession = Depends(get_db)):
     async def event_generator() -> AsyncGenerator[dict, None]:
         try:
+            t_start = time.perf_counter()
             route    = classify_query(req.question)
             entities = extract_entities(req.question)
-            yield _log(f"Route: {route.value}")
+            yield _log(f"Route: {route.value} [{_ts()}]")
 
             try:
+                t_embed = time.perf_counter()
                 query_vector = await embed_query(req.question)
+                yield _log(f"Query embedded in {time.perf_counter()-t_embed:.3f}s")
             except EmbedError as exc:
                 yield {"event": "error", "data": json.dumps({"message": f"embedding failed: {exc}"})}
                 yield {"event": "done",  "data": json.dumps({"status": "error"})}
                 return
-            yield _log("Query embedded")
 
             chroma_chunks: list[dict] = []
+            collection = get_collection(req.release)
+
+            # Phase 6: graph entity seeding — prepend direct entity hits before hybrid search
+            try:
+                from graph.store import get_graph
+                from retrieval.graph_retriever import get_graph_seed_chunks
+                t_seed = time.perf_counter()
+                graph_seeds = get_graph_seed_chunks(req.question, get_graph(), collection)
+                if graph_seeds:
+                    chroma_chunks.extend(graph_seeds)
+                    yield _log(
+                        f"Graph entity seeds: {len(graph_seeds)} chunks in "
+                        f"{time.perf_counter()-t_seed:.3f}s"
+                    )
+            except Exception as exc:
+                logger.debug("Graph entity seeding skipped: %s", exc)
+
             if route in (QueryRoute.CHROMA, QueryRoute.BOTH):
-                collection    = get_collection(req.release)
-                chroma_chunks = hybrid_search(collection, query_vector, req.question)
-                top_score = chroma_chunks[0]["score"] if chroma_chunks else 0.0
-                yield _log(f"Found {len(chroma_chunks)} chunks (top RRF score: {top_score:.4f})")
+                t_search = time.perf_counter()
+                hybrid_results = hybrid_search(collection, query_vector, req.question)
+                top_score = hybrid_results[0]["score"] if hybrid_results else 0.0
+                yield _log(
+                    f"Hybrid search: {len(hybrid_results)} chunks, "
+                    f"top RRF={top_score:.4f}, took {time.perf_counter()-t_search:.3f}s"
+                )
+                # Merge hybrid results (avoid duplicating graph seeds)
+                seed_ids = {c.get("chunk_id") for c in chroma_chunks}
+                for c in hybrid_results:
+                    if c.get("chunk_id") not in seed_ids:
+                        chroma_chunks.append(c)
+
+            # Phase 4: graph expansion
+            if chroma_chunks:
+                try:
+                    from graph.store import get_graph
+                    from retrieval.graph_retriever import expand_with_graph
+                    t_expand = time.perf_counter()
+                    G = get_graph()
+                    chroma_chunks, provenance = expand_with_graph(
+                        chroma_chunks, req.question, G, collection
+                    )
+                    neighbor_count = sum(1 for c in chroma_chunks if c.get("graph_distance", 0) > 0)
+                    yield _log(
+                        f"Graph expansion: +{neighbor_count} neighbour chunks in "
+                        f"{time.perf_counter()-t_expand:.3f}s"
+                    )
+                    # Graph neighbourhood debug summary
+                    _log_graph_neighbourhood(G, chroma_chunks, provenance, req.question)
+                except Exception as exc:
+                    logger.debug("Graph expansion skipped: %s", exc)
 
             structured_text: str | None = None
             if route in (QueryRoute.POSTGRES, QueryRoute.BOTH):
+                t_struct = time.perf_counter()
                 structured_text = await _fetch_structured(entities, req.question, db)
                 if structured_text:
-                    yield _log(f"Structured context: {len(structured_text)} chars")
+                    yield _log(
+                        f"Structured context: {len(structured_text)} chars in "
+                        f"{time.perf_counter()-t_struct:.3f}s"
+                    )
 
             ctx_preview, used_preview = assemble_context(chroma_chunks, structured_text)
             ctx_tokens = count_tokens(ctx_preview)
-            yield _log(f"Context: {ctx_tokens}/{config.MAX_CONTEXT_TOKENS} tokens, {len(used_preview)} chunks included")
+            yield _log(
+                f"Context assembled: {ctx_tokens}/{config.MAX_CONTEXT_TOKENS} tokens, "
+                f"{len(used_preview)} chunks, total {time.perf_counter()-t_start:.3f}s"
+            )
             yield _log("Streaming from LLM...")
 
             sources = [
@@ -85,6 +140,7 @@ async def ask_stream(req: AskRequest, db: AsyncSession = Depends(get_db)):
             ]
             yield {"event": "sources", "data": json.dumps(sources)}
 
+            t_first_token: float | None = None
             async for item_type, _payload in stream_with_retry(
                 chroma_chunks, structured_text, req.question
             ):
@@ -95,8 +151,19 @@ async def ask_stream(req: AskRequest, db: AsyncSession = Depends(get_db)):
                 elif item_type == "__done__":
                     break
                 else:
+                    if t_first_token is None:
+                        t_first_token = time.perf_counter()
+                        logger.info(
+                            "[ask] %s first token received — TTFT %.3fs",
+                            _ts(), t_first_token - t_start,
+                        )
                     yield {"event": "token", "data": item_type}
 
+            t_done = time.perf_counter()
+            logger.info(
+                "[ask] %s streaming complete — total %.3fs",
+                _ts(), t_done - t_start,
+            )
             yield {"event": "done", "data": json.dumps({"status": "complete"})}
 
         except Exception as exc:
@@ -105,6 +172,29 @@ async def ask_stream(req: AskRequest, db: AsyncSession = Depends(get_db)):
             yield {"event": "done",  "data": json.dumps({"status": "error"})}
 
     return EventSourceResponse(event_generator())
+
+
+def _log_graph_neighbourhood(G, chunks: list[dict], provenance: list[dict], question: str) -> None:
+    """Log a compact graph neighbourhood summary for the current query at DEBUG level."""
+    seed_clauses   = [(c["spec_id"], c["clause_id"]) for c in chunks if c.get("graph_distance", 0) == 0]
+    nbr_clauses    = [(c["spec_id"], c["clause_id"], c.get("graph_rel", "?")) for c in chunks if c.get("graph_distance", 0) > 0]
+    logger.debug(
+        "[graph-neighbourhood] question=%r | graph nodes=%d edges=%d | "
+        "seeds=%s | neighbours=%s | provenance_edges=%d",
+        question[:60],
+        G.number_of_nodes(),
+        G.number_of_edges(),
+        seed_clauses,
+        nbr_clauses,
+        len(provenance),
+    )
+    for edge in provenance:
+        logger.debug(
+            "[graph-neighbourhood]   %s -[%s]-> %s",
+            edge.get("from_node", "?"),
+            edge.get("rel", "?"),
+            edge.get("to_node", "?"),
+        )
 
 
 async def _fetch_structured(

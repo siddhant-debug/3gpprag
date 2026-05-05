@@ -1,0 +1,136 @@
+"""
+INFO:     127.0.0.1:61552 - "POST /ask/stream HTTP/1.1" 200 OK
+'[Errno 8] nodename nor servname provided, or not known' thrown while requesting HEAD https://huggingface.co/sentence-transformers/all-mpnet-base-v2/resolve/main/adapter_config.json
+Retrying in 1s [Retry 1/5].
+event_generator: Cannot send a request, as the client has been closed.
+Traceback (most recent call last):
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/api/ask.py", line 57, in event_generator
+    query_vector = await embed_query(req.question)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/retrieval/embedder.py", line 76, in embed_query
+    vectors = await embed_texts([query])
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/retrieval/embedder.py", line 58, in embed_texts
+    vectors: list[list[float]] = await loop.run_in_executor(None, _encode_sync, texts)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.13/lib/python3.13/concurrent/futures/thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/retrieval/embedder.py", line 41, in _encode_sync
+    model = _get_model()
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/retrieval/embedder.py", line 34, in _get_model
+    _model = SentenceTransformer(config.EMBED_MODEL)
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/sentence_transformers/util/decorators.py", line 41, in wrapper
+    return func(*args, **kwargs)
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/sentence_transformers/sentence_transformer/model.py", line 183, in __init__
+    super().__init__(
+    ~~~~~~~~~~~~~~~~^
+        model_name_or_path=model_name_or_path,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<13 lines>...
+        default_prompt_name=default_prompt_name,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/sentence_transformers/base/model.py", line 198, in __init__
+    modules, self.module_kwargs = self._load_modules(
+                                  ~~~~~~~~~~~~~~~~~~^
+        model_name_or_path,
+        ^^^^^^^^^^^^^^^^^^^
+    ...<7 lines>...
+        config_kwargs=config_kwargs,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/sentence_transformers/base/model.py", line 974, in _load_modules
+    return self._load_config_modules(model_name_or_path, **load_kwargs)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/sentence_transformers/base/model.py", line 1165, in _load_config_modules
+    module = module_class.load(
+        model_name_or_path,
+    ...<11 lines>...
+        backend=self.backend,
+    )
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/sentence_transformers/base/modules/transformer.py", line 1708, in load
+    return cls(model_name_or_path=model_name_or_path, **init_kwargs)
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/sentence_transformers/util/decorators.py", line 87, in wrapper
+    return func(*args, **kwargs)
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/sentence_transformers/base/modules/transformer.py", line 628, in __init__
+    config, is_peft_model = self._load_config(model_name_or_path, backend, config_kwargs)
+                            ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/sentence_transformers/base/modules/transformer.py", line 1354, in _load_config
+    adapter_config_file = find_adapter_config_file(
+        model_name_or_path,
+    ...<4 lines>...
+        local_files_only=config_kwargs.get("local_files_only", False),
+    )
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/transformers/utils/peft_utils.py", line 84, in find_adapter_config_file
+    adapter_cached_filename = cached_file(
+        model_id,
+    ...<11 lines>...
+        _raise_exceptions_for_connection_errors=False,
+    )
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/transformers/utils/hub.py", line 278, in cached_file
+    file = cached_files(path_or_repo_id=path_or_repo_id, filenames=[filename], **kwargs)
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/transformers/utils/hub.py", line 512, in cached_files
+    raise e
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/transformers/utils/hub.py", line 422, in cached_files
+    hf_hub_download(
+    ~~~~~~~~~~~~~~~^
+        path_or_repo_id,
+        ^^^^^^^^^^^^^^^^
+    ...<10 lines>...
+        tqdm_class=tqdm_class,
+        ^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/huggingface_hub/utils/_validators.py", line 88, in _inner_fn
+    return fn(*args, **kwargs)
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/huggingface_hub/file_download.py", line 997, in hf_hub_download
+    return _hf_hub_download_to_cache_dir(
+        # Destination
+    ...<15 lines>...
+        dry_run=dry_run,
+    )
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/huggingface_hub/file_download.py", line 1130, in _hf_hub_download_to_cache_dir
+    _get_metadata_or_catch_error(
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        repo_id=repo_id,
+        ^^^^^^^^^^^^^^^^
+    ...<10 lines>...
+        retry_on_errors=True,
+        ^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/huggingface_hub/file_download.py", line 1669, in _get_metadata_or_catch_error
+    metadata = get_hf_file_metadata(
+        url=url,
+    ...<4 lines>...
+        retry_on_errors=retry_on_errors,
+    )
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/huggingface_hub/utils/_validators.py", line 88, in _inner_fn
+    return fn(*args, **kwargs)
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/huggingface_hub/file_download.py", line 1591, in get_hf_file_metadata
+    response = _httpx_follow_relative_redirects_with_backoff(
+        method="HEAD", url=url, headers=hf_headers, timeout=timeout, retry_on_errors=retry_on_errors
+    )
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/huggingface_hub/utils/_http.py", line 685, in _httpx_follow_relative_redirects_with_backoff
+    response = http_backoff(
+        method=method,
+    ...<3 lines>...
+        **no_retry_kwargs,
+    )
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/huggingface_hub/utils/_http.py", line 559, in http_backoff
+    return next(
+        _http_backoff_base(
+    ...<9 lines>...
+        )
+    )
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/huggingface_hub/utils/_http.py", line 467, in _http_backoff_base
+    response = client.request(method=method, url=url, **kwargs)
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/httpx/_client.py", line 825, in request
+    return self.send(request, auth=auth, follow_redirects=follow_redirects)
+           ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/.venv/lib/python3.13/site-packages/httpx/_client.py", line 901, in send
+    raise RuntimeError("Cannot send a request, as the client has been closed.")
+RuntimeError: Cannot send a request, as the client has been closed.
+"""

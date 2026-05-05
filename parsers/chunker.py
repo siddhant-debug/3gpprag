@@ -39,7 +39,8 @@ class Chunk:
     clause_title: str
     chunk_index:  int
     text:         str
-    page:         int | None = None
+    page:         int | None  = None
+    parent_id:    str | None  = None
 
 
 def count_tokens(text: str) -> int:
@@ -167,4 +168,5 @@ def _make_chunk(clause: Clause, index: int, text: str) -> Chunk:
         page=clause.page,
         chunk_index=index,
         text=text,
+        parent_id=clause.parent_id,
     )

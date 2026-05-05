@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import config
 from db.base import get_db
+from graph.graph_builder import add_clause_graph, add_citation_graph, add_entity_graph
 from parsers.chunker import chunk_clauses
 from parsers.docx_parser import parse_docx
 from parsers.yaml_parser import parse_yaml, ParsedYaml
@@ -45,6 +46,27 @@ class IngestResponse(BaseModel):
     cross_refs_stored: int
     files_skipped: list[str]
     duration_seconds: float
+
+
+def _update_graph_docx(spec_id: str, release: str, clauses, cross_refs: list[dict]) -> None:
+    """Add clause + citation nodes to the live graph after a DOCX ingest."""
+    try:
+        from graph.store import get_graph
+        g = get_graph()
+        add_clause_graph(g, spec_id, release, clauses)
+        add_citation_graph(g, cross_refs)
+    except Exception as exc:
+        logger.warning("_update_graph_docx: %s", exc)
+
+
+def _update_graph_yaml(parsed, spec_id: str, release: str) -> None:
+    """Add entity nodes to the live graph after a YAML ingest."""
+    try:
+        from graph.store import get_graph
+        g = get_graph()
+        add_entity_graph(g, parsed, spec_id, release)
+    except Exception as exc:
+        logger.warning("_update_graph_yaml: %s", exc)
 
 
 def _check_already_ingested(spec_id: str, release: str) -> bool:
@@ -143,6 +165,8 @@ async def _ingest_docx_bytes(
         except Exception:
             logger.warning("_ingest_docx_bytes: cross_ref persistence failed, continuing")
 
+        _update_graph_docx(spec_id, release, clauses, cross_refs)
+
     finally:
         Path(tmp.name).unlink(missing_ok=True)
 
@@ -170,6 +194,7 @@ async def _ingest_yaml_bytes(
 
         parsed: ParsedYaml = parse_yaml(tmp.name, release)
         counts = await persist_yaml(parsed, db)
+        _update_graph_yaml(parsed, parsed.spec_id, release)
     finally:
         Path(tmp.name).unlink(missing_ok=True)
 
@@ -230,6 +255,14 @@ async def _ingest_zip_bytes(
         except Exception:
             logger.warning("_ingest_zip_bytes: cross_ref persistence failed, continuing")
 
+        # Group clauses back by spec_id for per-spec graph update
+        by_spec: dict[str, list] = {}
+        for c in clauses:
+            by_spec.setdefault(c.spec_id, []).append(c)
+        for sid, spec_clauses in by_spec.items():
+            spec_cross_refs = [ref for c in spec_clauses for ref in c.cross_refs]
+            _update_graph_docx(sid, release, spec_clauses, spec_cross_refs)
+
         spec_ids = list({c.spec_id for c in clauses})
         files_processed.extend(spec_ids)
 
@@ -238,6 +271,7 @@ async def _ingest_zip_bytes(
         n_endpoints += counts.get("endpoints", 0)
         n_data_types += counts.get("data_types", 0)
         files_processed.append(parsed.api_name)
+        _update_graph_yaml(parsed, parsed.spec_id, release)
 
     return {
         "files_processed": files_processed,
@@ -356,6 +390,9 @@ async def _stream_docx(
         except Exception:
             yield _log("Cross-reference persistence failed (continuing)", "WARNING")
 
+        _update_graph_docx(spec_id, release, clauses, cross_refs)
+        yield _log("Knowledge graph updated")
+
     except Exception as exc:
         yield _log(f"DOCX ingest failed: {exc}", "ERROR")
     finally:
@@ -391,6 +428,8 @@ async def _stream_yaml(
         counts = await persist_yaml(parsed, db)
         n_endpoints = counts.get("endpoints", 0)
         yield _log(f"Stored {n_endpoints} endpoints, {counts.get('data_types', 0)} data types")
+        _update_graph_yaml(parsed, parsed.spec_id, release)
+        yield _log("Knowledge graph updated")
 
     except Exception as exc:
         yield _log(f"YAML ingest failed: {exc}", "ERROR")
@@ -476,6 +515,8 @@ async def _stream_zip(
                     await persist_cross_refs(cross_refs, db)
                 except Exception:
                     yield _log(f"{sid}: cross-reference persistence failed (continuing)", "WARNING")
+                _update_graph_docx(sid, release, spec_clauses, cross_refs)
+                yield _log(f"{sid}: knowledge graph updated")
 
         for parsed in yamls:
             yield _log(f"Storing YAML API: {parsed.api_name}")
@@ -483,6 +524,8 @@ async def _stream_zip(
             ep = counts.get("endpoints", 0)
             total_endpoints += ep
             yield _log(f"{parsed.api_name}: {ep} endpoints, {counts.get('data_types', 0)} data types stored")
+            _update_graph_yaml(parsed, parsed.spec_id, release)
+            yield _log(f"{parsed.api_name}: knowledge graph updated")
 
     except Exception as exc:
         yield _log(f"ZIP ingest failed: {exc}", "ERROR")

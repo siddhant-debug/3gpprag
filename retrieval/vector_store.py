@@ -245,6 +245,29 @@ def hybrid_search(
     return results
 
 
+# ── Graph support helper ──────────────────────────────────────────────────────
+
+def get_all_chroma_meta() -> list[dict]:
+    """Return all chunk metadata rows across every ChromaDB collection.
+
+    Used by graph/store.py at startup to build Spec/Clause nodes.
+    Returns empty list if the ChromaDB path does not yet exist.
+    """
+    from pathlib import Path
+    if not Path(config.CHROMA_PATH).exists():
+        return []
+    client = _get_client()
+    meta_rows: list[dict] = []
+    for col in client.list_collections():
+        if col.count() == 0:
+            continue
+        data = col.get(include=["metadatas"])
+        for m in (data["metadatas"] or []):
+            meta_rows.append(m)
+    logger.debug("get_all_chroma_meta: %d rows across all collections", len(meta_rows))
+    return meta_rows
+
+
 # ── Startup helper ────────────────────────────────────────────────────────────
 
 def rebuild_all_bm25() -> int:

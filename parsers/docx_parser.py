@@ -23,10 +23,16 @@ logger = logging.getLogger(__name__)
 
 _HEADING_RE   = re.compile(r'^Heading\s+\d+$', re.IGNORECASE)
 _CLAUSE_ID_RE = re.compile(r'^(\d+(?:\.\d+)*|[A-Z](?:\.\d+)*)\s+(.*)', re.DOTALL)
+# Forward pattern: "TS 29.502 [2], clause 5.2.1" or "TS 29.502, clause 5.2.1"
+# [\s,\[\]0-9]* handles reference markers like [2] or [3GPP TS...]
 _XREF_RE      = re.compile(
     r'(?:TS|TR)\s*(\d{2,3}\.\d{3})'
-    r'(?:[\s,\[]*(?:clause|section|subclause)[\s,]*'
-    r'([\d.]+))?',
+    r'(?:[\s,\[\]0-9]*?(?:clause|section|subclause)[\s,]*([\d.]+))?',
+    re.IGNORECASE,
+)
+# Reverse pattern: "clause 5.2.1 of TS 29.502" / "subclause 5.2.1 in TS 29.502"
+_XREF_REV_RE  = re.compile(
+    r'(?:clause|section|subclause)\s+([\d.]+)\s+(?:of|in)\s+(?:TS|TR)\s*(\d{2,3}\.\d{3})',
     re.IGNORECASE,
 )
 _SPEC_NORM_RE = re.compile(r'(?:TS|TR)?(\d{5})', re.IGNORECASE)
@@ -228,17 +234,44 @@ def _infer_parent(clause_id: str) -> str | None:
 
 
 def _extract_cross_refs(text: str, source_clause: str, source_spec: str) -> list[dict]:
-    """Return list of {source_spec, source_clause, target_spec, target_clause, raw_text}."""
+    """Return list of {source_spec, source_clause, target_spec, target_clause, raw_text}.
+
+    Two pass extraction:
+      Pass 1 (forward):  "TS 29.502 [2], clause 5.2.1" → spec then optional clause
+      Pass 2 (reverse):  "clause 5.2.1 of TS 29.502"  → clause then spec
+    Deduplicates by (target_spec, target_clause) so the same reference is not
+    stored twice when both patterns fire on the same span of text.
+    """
+    seen: set[tuple[str, str | None]] = set()
     refs: list[dict] = []
-    for m in _XREF_RE.finditer(text):
-        # Regex already captures XX.XXX format (e.g. "29.502") — use directly
-        target_spec   = m.group(1).replace(" ", "")
-        target_clause = m.group(2) if m.lastindex and m.lastindex >= 2 else None
+
+    def _add(target_spec: str, target_clause: str | None, raw: str) -> None:
+        target_spec = target_spec.replace(" ", "")
+        # Strip trailing punctuation from clause IDs captured before end-of-sentence
+        if target_clause:
+            target_clause = target_clause.rstrip(".,;)")
+        key = (target_spec, target_clause)
+        if key in seen:
+            return
+        seen.add(key)
         refs.append({
-            "source_spec":    source_spec,
-            "source_clause":  source_clause,
-            "target_spec":    target_spec,
-            "target_clause":  target_clause,
-            "raw_text":       m.group(0),
+            "source_spec":   source_spec,
+            "source_clause": source_clause,
+            "target_spec":   target_spec,
+            "target_clause": target_clause,
+            "raw_text":      raw,
         })
+
+    # Pass 1: forward pattern
+    for m in _XREF_RE.finditer(text):
+        target_spec   = m.group(1)
+        target_clause = m.group(2) if m.lastindex and m.lastindex >= 2 else None
+        _add(target_spec, target_clause, m.group(0))
+
+    # Pass 2: reverse pattern ("clause X of TS YY.ZZZ")
+    for m in _XREF_REV_RE.finditer(text):
+        target_clause = m.group(1)
+        target_spec   = m.group(2)
+        _add(target_spec, target_clause, m.group(0))
+
     return refs
