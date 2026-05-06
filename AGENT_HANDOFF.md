@@ -1,363 +1,452 @@
-> Last reviewed: 2026-04-27. Verified accurate.
+> Last reviewed: 2026-05-06. Fully updated from audit session.
 
 # 3GPP RAG Pipeline — Agent Handoff Document
 
-## Purpose
-Complete handoff for the next coding agent. Describes exactly what has been built,
-what the current config is, and what remains to be done.
+---
+
+## 0. Read order for a new agent
+
+1. This file top-to-bottom
+2. `SCHEMA_PLAN.md` — target PostgreSQL schema and data-flow diagram
+3. `CLAUDE.md` — commands, architecture summary, invariants
+4. `db/models.py` — current ORM models (diverge from plan — see Section 5)
+
+Do not touch code until you have read all four.
 
 ---
 
-## Project Location
+## 1. Project location and startup
 
 ```
 /Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag/
+.venv/bin/python  (Python 3.13)
 ```
 
-Python interpreter (virtualenv):
-```
-.venv/bin/python   (Python 3.13.3)
-```
-
-Start the server:
 ```bash
-cd /Users/siddhanttomar/Documents/pyt/python_learning_projects/RAG_PIPELINE/3gpp-rag
 source .venv/bin/activate
 uvicorn api.main:app --reload --port 8000
-open http://localhost:8000
 ```
 
----
-
-## What This System Does
-
-Users upload 3GPP specification files (DOCX, YAML, or ZIP containing both).
-They ask natural-language questions. The system answers by combining:
-- **ChromaDB** — semantic search over spec clause text (BM25 + cosine hybrid, RRF)
-- **PostgreSQL** — structured queries over API schema (endpoints, data types)
-
-Answers stream token-by-token to the browser via Server-Sent Events (SSE).
+Prerequisites before starting:
+- Ollama running with `nomic-embed-text` pulled (`ollama pull nomic-embed-text`)
+- PostgreSQL running, database `specdb` exists
+- LLM server reachable at `192.168.1.80:8080` (local network)
 
 ---
 
-## Current Stack
+## 2. What this system does
+
+Answers natural-language questions about 3GPP specifications by combining:
+- **ChromaDB** — vector + BM25 hybrid search over DOCX clause text
+- **PostgreSQL** — structured storage of API schemas (endpoints, data types, attributes)
+- **NetworkX** — in-memory knowledge graph linking specs → clauses → endpoints → types
+
+Answers stream token-by-token via SSE.
+
+---
+
+## 3. Stack
 
 | Concern | Technology |
 |---|---|
 | Language | Python 3.13 |
 | Framework | FastAPI (async only) |
 | LLM | `google/gemma-4-e4b` at `http://192.168.1.80:8080/openai` (OpenAI-compatible) |
-| Embedding | `nomic-embed-text` via **local Ollama** (`/api/embed`), dim=768, no API key |
+| Embedding | `nomic-embed-text` via local Ollama (`/api/embed`), dim=768 |
 | Vector DB | ChromaDB persistent (`./data/chroma_db/`) |
-| Structured DB | PostgreSQL via SQLAlchemy async + asyncpg (`specdb` on localhost:5432) |
+| Structured DB | PostgreSQL via SQLAlchemy 2.0 async + asyncpg (`specdb` on localhost:5432) |
 | Streaming | `sse-starlette` |
 | Token counting | `tiktoken` cl100k_base — **never word split** |
-| NOT used | LangChain, LlamaIndex, any remote embedding API |
+
+Config lives in `.env` (loaded via `python-dotenv`). Key values:
+```
+DB_URL=postgresql+asyncpg://postgres:password123@localhost:5432/specdb
+OLLAMA_BASE_URL=http://localhost:11434
+EMBED_MODEL=nomic-embed-text
+MAX_CONTEXT_TOKENS=4000
+LLM_MAX_TOKENS=350
+MAX_CHUNK_TOKENS=350
+```
 
 ---
 
-## Current `config.py` (actual values)
+## 4. What a real 3GPP bundle looks like
 
+**Critical finding from 2026-05-06 session:** spec `29.503` was provided as a folder with:
+
+```
+29503-j60.docx                  ← ONE DOCX (prose spec — clauses, procedures)
+TS29503_Nudm_EE.yaml            ← 3 endpoints,  41 schemas
+TS29503_Nudm_MT.yaml            ← 2 endpoints,   4 schemas
+TS29503_Nudm_NIDDAU.yaml        ← 1 endpoint,    6 schemas
+TS29503_Nudm_PP.yaml            ← 13 endpoints,  36 schemas
+TS29503_Nudm_RSDS.yaml          ← 1 endpoint,    1 schema
+TS29503_Nudm_SDM.yaml           ← 40 endpoints, 165 schemas
+TS29503_Nudm_SSAU.yaml          ← 2 endpoints,   8 schemas
+TS29503_Nudm_UEAU.yaml          ← 7 endpoints,  41 schemas
+TS29503_Nudm_UECM.yaml          ← 34 endpoints,  47 schemas
+TS29503_Nudm_UEID.yaml          ← 1 endpoint,    2 schemas
+```
+
+**One spec = 1 DOCX + 10 YAMLs = 104 endpoints, 351 schemas.**
+
+Implications that affect the schema design:
+- `data_types` must be keyed at **spec level** (`spec_id`), not API level (`api_id`) — the same type (e.g. `Supi`) can appear across multiple YAMLs within one spec and must not be duplicated
+- `UNIQUE(spec_id, type_name)` on `data_types` is mandatory for idempotent re-ingest
+- `endpoint_types` join table links endpoints to types with a role — this requires parsing `requestBody` and `responses` from each YAML operation, which the parser does NOT currently do
+
+External specs cross-referenced by `$ref` from these YAMLs (not ingested, will remain `resolved=False`):
+`29.122, 29.509, 29.510, 29.514, 29.518, 29.519, 29.520, 29.562, 29.571, 29.572`
+
+---
+
+## 5. Schema gap — plan vs. live DB (validated 2026-05-06)
+
+### Tables that exist in live DB
+```
+apis, attributes, cross_refs, data_types, endpoints
+```
+
+### Tables MISSING (must be created)
+```
+specs         ← root anchor; everything else FKs to spec_id
+clauses       ← DOCX sections; currently only in ChromaDB metadata
+endpoint_types ← M:N join between endpoints and data_types with role
+```
+
+`attributes` must be renamed to `type_attributes` with column renames (see below).
+
+### Column gaps (DB-confirmed)
+
+**`apis`**
+| Plan | Live | Action |
+|------|------|--------|
+| `base_url` | `base_path` | rename |
+| `yaml_version` | `api_version` | rename |
+| `source_yaml TEXT` | missing | add column |
+| `spec_id REFERENCES specs` | `spec_id TEXT` (no FK) | add FK after specs created |
+| — | `release` (extra, not in plan) | keep — useful for filtering |
+
+**`endpoints`**
+| Plan | Live | Action |
+|------|------|--------|
+| `http_method TEXT NOT NULL` | `method TEXT NOT NULL` | rename |
+| `operation_id TEXT NOT NULL` | `operation_id TEXT NULL` | tighten to NOT NULL |
+| `ON DELETE CASCADE` on api_id | missing | add |
+
+**`data_types`**
+| Plan | Live | Action |
+|------|------|--------|
+| `spec_id REFERENCES specs` | `api_id REFERENCES apis` | change FK — critical |
+| `UNIQUE(spec_id, type_name)` | no unique constraint | add — prevents duplicates |
+| `defined_in_yaml TEXT` | missing | add column |
+| — | `release` (extra) | keep |
+
+**`attributes` → rename to `type_attributes`**
+| Plan column | Live column | Action |
+|-------------|-------------|--------|
+| `attr_name` | `field_name` | rename |
+| `attr_type` | `field_type` | rename |
+| `required` | `is_mandatory` | rename |
+| — | `ref_spec` (extra) | keep — tracks cross-spec refs, useful for graph |
+| — | `ref_type` (extra) | keep |
+| `ON DELETE CASCADE` on data_type_id | missing | add |
+
+**`cross_refs`**
+| Plan | Live | Action |
+|------|------|--------|
+| `source_spec_id REFERENCES specs` | plain TEXT (no FK) | add FK after specs created |
+| `INDEX ON cross_refs(resolved)` | missing | add — every resolve sweep does full scan |
+| `resolved NOT NULL DEFAULT FALSE` | NOT NULL but no DB-level default | add DB default |
+
+### Indexes missing from live DB
+- `cross_refs(resolved)` — add
+- `data_types(spec_id)` — exists as `ix_data_types_api_id` on wrong column; recreate
+
+---
+
+## 6. Target schema (from SCHEMA_PLAN.md — source of truth)
+
+```sql
+CREATE TABLE specs (
+    spec_id     TEXT PRIMARY KEY,       -- '29.503' dot-separated always
+    release     TEXT NOT NULL,
+    version     TEXT,
+    title       TEXT,
+    series      TEXT,                   -- '29'
+    source_docx TEXT
+);
+
+CREATE TABLE clauses (
+    id               SERIAL PRIMARY KEY,
+    spec_id          TEXT NOT NULL REFERENCES specs(spec_id),
+    clause_id        TEXT NOT NULL,
+    clause_title     TEXT,
+    parent_clause_id TEXT,              -- self-ref, no FK enforced
+    page             INTEGER,
+    UNIQUE (spec_id, clause_id)
+);
+CREATE INDEX ON clauses(spec_id);
+
+CREATE TABLE apis (
+    id           SERIAL PRIMARY KEY,
+    spec_id      TEXT NOT NULL REFERENCES specs(spec_id),
+    api_name     TEXT NOT NULL,
+    base_url     TEXT,
+    yaml_version TEXT,
+    source_yaml  TEXT
+);
+CREATE INDEX ON apis(spec_id);
+
+CREATE TABLE endpoints (
+    id           SERIAL PRIMARY KEY,
+    api_id       INTEGER NOT NULL REFERENCES apis(id) ON DELETE CASCADE,
+    operation_id TEXT NOT NULL,
+    http_method  TEXT NOT NULL,
+    path         TEXT NOT NULL,
+    summary      TEXT,
+    clause_ref   TEXT
+);
+CREATE INDEX ON endpoints(api_id);
+
+CREATE TABLE data_types (
+    id              SERIAL PRIMARY KEY,
+    spec_id         TEXT NOT NULL REFERENCES specs(spec_id),  -- NOT api_id
+    type_name       TEXT NOT NULL,
+    description     TEXT,
+    defined_in_yaml TEXT,
+    UNIQUE (spec_id, type_name)
+);
+CREATE INDEX ON data_types(spec_id);
+
+CREATE TABLE type_attributes (          -- was 'attributes'
+    id            SERIAL PRIMARY KEY,
+    data_type_id  INTEGER NOT NULL REFERENCES data_types(id) ON DELETE CASCADE,
+    attr_name     TEXT NOT NULL,
+    attr_type     TEXT,
+    required      BOOLEAN NOT NULL DEFAULT FALSE,
+    description   TEXT,
+    ref_spec      TEXT,                 -- keep: cross-spec ref tracking
+    ref_type      TEXT
+);
+CREATE INDEX ON type_attributes(data_type_id);
+
+CREATE TABLE endpoint_types (           -- NEW
+    id           SERIAL PRIMARY KEY,
+    endpoint_id  INTEGER NOT NULL REFERENCES endpoints(id) ON DELETE CASCADE,
+    data_type_id INTEGER NOT NULL REFERENCES data_types(id) ON DELETE CASCADE,
+    role         TEXT NOT NULL CHECK (role IN ('request', 'response', 'parameter')),
+    UNIQUE (endpoint_id, data_type_id, role)
+);
+CREATE INDEX ON endpoint_types(endpoint_id);
+CREATE INDEX ON endpoint_types(data_type_id);
+
+CREATE TABLE cross_refs (
+    id               SERIAL PRIMARY KEY,
+    source_spec_id   TEXT NOT NULL REFERENCES specs(spec_id),
+    source_clause_id TEXT,
+    target_spec_id   TEXT NOT NULL,     -- plain TEXT, no FK
+    target_clause_id TEXT,
+    context_snippet  TEXT,
+    resolved         BOOLEAN NOT NULL DEFAULT FALSE
+);
+CREATE INDEX ON cross_refs(source_spec_id);
+CREATE INDEX ON cross_refs(resolved);
+```
+
+---
+
+## 7. Code fixes applied in 2026-05-06 session
+
+All applied to branch `feat/env-to-dotenv`. Do NOT re-apply.
+
+| File | Fix |
+|------|-----|
+| `parsers/yaml_parser.py:70` | Added `hint_filename` param; uses `source_name = hint_filename or path.name` for spec_id inference — fixes corrupted `spec_id='tmprea85ess'` bug |
+| `parsers/zip_handler.py:126` | Passes `hint_filename=basename` to `parse_yaml()` |
+| `api/ingest.py:195` | `_ingest_yaml_bytes` passes `hint_filename=filename` |
+| `api/ingest.py:425` | `_stream_yaml` passes `hint_filename=filename` |
+| `retrieval/graph_retriever.py:183` | Removed errant `break` in dtype clause expansion — was fetching only 1 clause per dtype |
+| `retrieval/vector_store.py:138` | Added `"parent_id": chunk.parent_id or ""` to ChromaDB metadata dict |
+| `retrieval/structured_store.py` | Added `resolve_cross_refs(session)` — marks `resolved=True` for cross_refs whose `target_spec_id` is known; called at end of all three ingest paths |
+
+**DB state after this session:** All tables TRUNCATED (`TRUNCATE ... RESTART IDENTITY CASCADE` run in psql). Row counts: all zero. DB is clean and ready for re-ingest after schema migration.
+
+---
+
+## 8. What must be built next (ordered — do not skip steps)
+
+### Step 1 — Schema migration (DB is empty, no data migration needed)
+
+**`db/models.py`** — replace the entire file:
+- Add `Spec` ORM model
+- Add `DBClause` ORM model (avoid name clash with `parsers/chunker.py:Clause` dataclass)
+- Rename `Attribute` → `TypeAttribute` with column renames
+- Change `DataType.api_id` FK → `DataType.spec_id` FK to `Spec`
+- Rename `Endpoint.method` → `http_method`; make `operation_id` NOT NULL
+- Add `EndpointType` ORM model
+- Fix `Api` column names, add `source_yaml`
+- Add `INDEX ON cross_refs(resolved)`
+
+**`db/schema.sql`** — rewrite to match target schema above. This is manual DDL reference — keep in sync with `models.py`.
+
+Drop existing tables in psql before restart (or add `drop_all` temporarily):
+```sql
+DROP TABLE IF EXISTS attributes, endpoints, data_types, apis, cross_refs CASCADE;
+```
+Then let `init_db()` (`create_all`) recreate from updated models.
+
+---
+
+### Step 2 — Parser changes (`parsers/yaml_parser.py`)
+
+1. Add `EndpointTypeRow` dataclass:
 ```python
-# LLM — local OpenAI-compatible server
-LLM_BASE_URL       = "http://192.168.1.80:8080/openai"
-LLM_MODEL          = "google/gemma-4-e4b"
-LLM_MAX_TOKENS     = 350
-LLM_TEMPERATURE    = 0.1
-API_KEY            = "sk-94f2ab129fb7406d9a175751937d1025"
+@dataclass
+class EndpointTypeRow:
+    operation_id: str
+    data_type_name: str   # local name, e.g. 'RoutingInfoSmRequest'
+    role: str             # 'request' | 'response' | 'parameter'
+```
 
-# Embedding — local Ollama (no API key, no warmup delay)
-OLLAMA_BASE_URL    = "http://localhost:11434"
-EMBED_MODEL        = "nomic-embed-text"    # calls /api/embed endpoint
-EMBED_DIM          = 768
-EMBED_BATCH_SIZE   = 32
+2. Add `endpoint_types: list[EndpointTypeRow]` to `ParsedYaml`
 
-# Chunking
-MAX_CHUNK_TOKENS   = 350
-CHUNK_OVERLAP      = 50
+3. Add `source_yaml: str = ""` field to `ParsedYaml`; set it from `hint_filename` in `parse_yaml()`
 
-# Retrieval
-TOP_K              = 5
-MAX_CONTEXT_TOKENS = 1800
+4. In `_parse_paths()`, for each operation:
+   - `requestBody.content.*.schema.$ref` → role=`'request'`
+   - `responses.*.content.*.schema.$ref` → role=`'response'`
+   - Extract type name: last segment of `$ref` after `/`
+   - Only include refs starting with `#/components/schemas/` (local only — skip `../TS*.yaml#/...`)
+   - Skip responses with no content body (e.g. 204 No Content)
 
-# Storage
-CHROMA_PATH        = "./data/chroma_db"
-DB_URL             = "postgresql+asyncpg://postgres:password123@localhost:5432/specdb"
+---
 
-SYSTEM_PROMPT      = "You are a 3GPP specification expert. ..."
+### Step 3 — Structured store changes (`retrieval/structured_store.py`)
+
+1. **Add `persist_spec(spec_id, release, version, title, source_docx, session)`**  
+   Upsert into `specs` table. Use `INSERT ... ON CONFLICT (spec_id) DO UPDATE SET release=...` so re-ingest is safe.
+
+2. **Add `persist_clauses(clauses: list[Clause], session)`**  
+   Bulk insert into `clauses` table. Use `INSERT ... ON CONFLICT (spec_id, clause_id) DO NOTHING`.  
+   `Clause` is the dataclass from `parsers/chunker.py` — it already has `spec_id, clause_id, clause_title, parent_id, page`.
+
+3. **Update `persist_yaml(parsed: ParsedYaml, session)`**  
+   - Upsert `specs` row first (YAML ingest may happen before DOCX)
+   - Insert `apis` row with `source_yaml=parsed.source_yaml`, `base_url=parsed.base_path`, `yaml_version=parsed.version`
+   - Insert `data_types` keyed by `spec_id` with `ON CONFLICT (spec_id, type_name) DO NOTHING`
+   - Insert `type_attributes` (renamed from attributes) for each type
+   - Insert `endpoints` with `http_method` column
+   - Resolve `EndpointTypeRow.data_type_name` → `data_types.id` then insert `endpoint_types`
+
+4. **Update `resolve_cross_refs(session)`**  
+   Currently queries `Api.spec_id` — change to query `Spec.spec_id` from `specs` table. Specs ingested via DOCX only (no YAML) would otherwise be missed.
+
+---
+
+### Step 4 — Ingest route changes (`api/ingest.py`)
+
+DOCX path (`_ingest_docx_bytes` and `_stream_docx`):
+- After `parse_docx()`: call `persist_spec(spec_id, release, version, source_docx=filename, session=db)`
+- After `chunk_clauses()`: call `persist_clauses(clauses, db)`
+
+YAML and ZIP paths: `persist_yaml()` handles spec upsert internally — no extra calls needed.
+
+---
+
+### Step 5 — Graph builder (`graph/graph_builder.py`)
+
+After `endpoint_types` data exists in PG, add to `add_entity_graph()`:
+- `HAS_REQUEST_TYPE` edges: endpoint node → data_type node (where role='request')
+- `HAS_RESPONSE_TYPE` edges: endpoint node → data_type node (where role='response')
+- Reverse `DESCRIBES` edges: clause node → endpoint node (from `endpoints.clause_ref` → `clauses.clause_id`)
+
+---
+
+## 9. Validation queries (run after each step via MCP postgres tool)
+
+**After Step 1 (schema migration):**
+```sql
+SELECT table_name FROM information_schema.tables
+WHERE table_schema='public' ORDER BY 1;
+-- Must include: specs, clauses, apis, endpoints, data_types,
+--               type_attributes, endpoint_types, cross_refs
+```
+
+**After ingesting the DOCX:**
+```sql
+SELECT * FROM specs;
+-- Must show: spec_id='29.503', release='Rel-19'
+
+SELECT COUNT(*) FROM clauses WHERE spec_id='29.503';
+-- Must be > 0, should match clause count logged during ingest
+```
+
+**After ingesting one YAML (e.g. TS29503_Nudm_UECM.yaml):**
+```sql
+SELECT spec_id, api_name, source_yaml FROM apis;
+-- spec_id must be '29.503', NOT a temp filename
+
+SELECT COUNT(*) FROM data_types WHERE spec_id='29.503';
+-- 47 for Nudm_UECM
+
+SELECT COUNT(*) FROM endpoint_types;
+-- Must be > 0 once endpoint_types parsing is implemented
+```
+
+**After ingesting all 10 YAMLs:**
+```sql
+SELECT api_name, COUNT(e.id) AS endpoints
+FROM apis a JOIN endpoints e ON e.api_id = a.id
+GROUP BY api_name ORDER BY endpoints DESC;
+-- Expected: Nudm_SDM=40, Nudm_UECM=34, Nudm_PP=13, Nudm_UEAU=7,
+--           Nudm_EE=3, Nudm_SSAU=2, Nudm_MT=2, Nudm_RSDS=1,
+--           Nudm_NIDDAU=1, Nudm_UEID=1
+
+SELECT COUNT(*) FROM data_types WHERE spec_id='29.503';
+-- Less than 351 because UNIQUE constraint deduplicates shared types
+
+SELECT COUNT(*) FROM cross_refs WHERE resolved=TRUE;
+-- Must be > 0 after resolve_cross_refs() runs
 ```
 
 ---
 
-## Critical Rules (never violate)
-
-1. **tiktoken for ALL token counting** — canonical impl in `generation/assembler.py:count_tokens()`
-2. **Same `EMBED_MODEL` at ingest AND query** — mixing models breaks vector search silently
-3. **`MAX_CONTEXT_TOKENS = 1800`** enforced by `assemble_context()` before every LLM call
-4. **`stream=True`** on every LLM call — never wait for full response
-5. **One ChromaDB collection per release** — `"Rel-19"` → `"rel19"` via `_collection_name()`
-6. **Never store a chunk with empty `spec_id` or `clause_id`** — validated in `/ingest`
-7. **All DB operations async** — no sync SQLAlchemy anywhere
-8. **SSE generators never raise** — always emit `error` event then `done`, catch everything
-9. **BM25 rebuilt after every upsert** — `_rebuild_bm25()` called inside `upsert_chunks()`
-10. **Ollama must be running** before the server starts — embedding calls go to `OLLAMA_BASE_URL/api/embed`; no lazy-load warmup needed
-
----
-
-## Complete Folder Structure (current state)
+## 10. Files to touch
 
 ```
-3gpp-rag/
-├── .venv/                        ✅ Python 3.13
-├── CLAUDE.md                     ✅ codebase guide for Claude Code
-├── config.py                     ✅ plain constants, python-dotenv
-├── requirements.txt              ✅ all deps including sentence-transformers, greenlet
-│
-├── db/
-│   ├── base.py                   ✅ async engine, get_db(), init_db()
-│   ├── models.py                 ✅ Api, DataType, Attribute, Endpoint, CrossRef (SQLAlchemy 2.0)
-│   └── schema.sql                ✅ raw DDL (manual migration reference)
-│
-├── parsers/
-│   ├── chunker.py                ✅ Clause + Chunk dataclasses, tiktoken chunker, overlap
-│   ├── docx_parser.py            ✅ element.body iteration, table extraction, cross-ref extraction
-│   ├── yaml_parser.py            ✅ OpenAPI 3.x, ParsedYaml, release inference from externalDocs
-│   └── zip_handler.py            ✅ in-memory ZipFile, infer_spec_id, skip+warn on missing spec_id
-│
-├── retrieval/
-│   ├── embedder.py               ✅ LOCAL Ollama (nomic-embed-text via /api/embed), httpx async
-│   ├── vector_store.py           ✅ ChromaDB + BM25Okapi + RRF, rebuild_all_bm25() for restarts
-│   ├── structured_store.py       ✅ async PG read/write: find_*, format_*, persist_yaml, persist_cross_refs
-│   └── classifier.py             ✅ classify_query() → QueryRoute, extract_entities()
-│
-├── generation/
-│   ├── assembler.py              ✅ count_tokens(), assemble_context() (1800-token budget), build_prompt()
-│   └── llm.py                    ✅ stream_llm(), stream_with_retry() (halves chunks on HTTP 400 overflow)
-│
-├── api/
-│   ├── main.py                   ✅ FastAPI app, lifespan (init_db + rebuild_all_bm25), CORS, /health
-│   ├── ingest.py                 ✅ POST /ingest — DOCX/YAML/ZIP routing, temp files, EmbedError→503
-│   ├── ask.py                    ✅ POST /ask/stream — SSE, classify→embed→search→assemble→stream
-│   └── static/
-│       └── index.html            ✅ dark UI — upload section + ask section, fetch+ReadableStream SSE
-│
-└── data/
-    └── chroma_db/                ✅ populated at ingest time
+db/models.py                     ← Step 1
+db/schema.sql                    ← Step 1 (keep in sync with models)
+parsers/yaml_parser.py           ← Step 2
+retrieval/structured_store.py    ← Step 3
+api/ingest.py                    ← Step 4
+graph/graph_builder.py           ← Step 5 (do last)
+```
+
+## Files to NOT touch
+
+```
+parsers/chunker.py        ← Chunk/Clause dataclasses correct
+parsers/docx_parser.py    ← correct
+parsers/zip_handler.py    ← hint_filename fix already applied
+retrieval/vector_store.py ← parent_id fix applied, correct
+retrieval/embedder.py     ← correct
+retrieval/classifier.py   ← separate concern
+generation/assembler.py   ← correct
+generation/llm.py         ← correct
 ```
 
 ---
 
-## What Was Built in This Session (Phases 3 & 4)
+## 11. Invariants — never violate
 
-### Phase 3 — Generation ✅
-
-**`generation/assembler.py`**
-- `count_tokens(text)` — canonical tiktoken counter, import from here everywhere
-- `assemble_context(chroma_chunks, structured_text, max_tokens=1800)` — fills token budget, truncates last chunk rather than skipping, structured text after `=== Structured Data ===` separator
-- `build_prompt(context, question)` — inline f-string using `SYSTEM_PROMPT`
-
-**`generation/llm.py`**
-- `LLMError` / `LLMOverflowError` (subclass) exception hierarchy
-- `stream_llm(prompt)` — httpx async streaming, SSE line parsing, HTTP 400 body inspection for overflow keywords (`n_ctx`, `context_length`, `too long`, `exceed`)
-- `stream_with_retry(chroma_chunks, structured_text, question, max_attempts=2)` — yields `("__sources__", used_chunks)` first, then `(token, [])` per token, then `("__done__", [])`. Re-emits `__sources__` with halved chunks on overflow retry. Never raises — catch-all `except Exception`.
-
-### Phase 4 — API + Frontend ✅
-
-**`retrieval/vector_store.py`** — added `rebuild_all_bm25()` public function that iterates all existing ChromaDB collections and restores in-memory BM25 state on server restart.
-
-**`api/main.py`**
-- Lifespan: `init_db()` wrapped in try/except (server starts even if PG is down, logs warning), then `rebuild_all_bm25()`
-- CORS: allows localhost:3000, localhost:8000, 127.0.0.1:8000
-- StaticFiles mounted at `/` after all routes (routes take precedence)
-- `/health` returns `{status, model, embed_model}`
-
-**`api/ingest.py`** — `POST /ingest`
-- Auto-detects `.docx`, `.yaml`/`.yml`, `.zip` by extension; HTTP 415 for anything else
-- DOCX: validates non-empty `spec_id` (422), writes temp file, parse→chunk→embed→upsert, cross_refs persisted with warning-only failure
-- YAML: parse_yaml→persist_yaml, idempotent
-- ZIP: extract_and_route→batch process all clauses + yamls
-- Returns `IngestResponse` Pydantic model with counts and duration
-
-**`api/ask.py`** — `POST /ask/stream`
-- `AskRequest(question, release="Rel-19")`
-- Pipeline: classify→extract_entities→embed_query→hybrid_search (if CHROMA/BOTH)→_fetch_structured (if POSTGRES/BOTH)→emit sources event→stream_with_retry→emit done
-- `_fetch_structured()`: routes by entities — api_name→endpoints, data_type→full type or mandatory-only (keyword detected), spec_id→api→endpoints
-- Outer try/except ensures error+done are always emitted
-
-**`api/static/index.html`**
-- Dark theme, no framework
-- Upload section: file input, release + spec_id fields, upload button, formatted JSON result
-- Ask section: textarea, release field, ask button, `§clause_id` source chips, streaming answer div, spinner
-- SSE via `fetch()` + `ReadableStream` (not `EventSource` — POST required)
-- Ctrl+Enter submits question
-
-### Embedding Model Change ✅
-
-Switched from **Jina AI HTTP API** (hit 100k token/min rate limit on free tier) to **local `sentence-transformers`**:
-- Model: `all-mpnet-base-v2` (768-dim, same as Jina — no ChromaDB migration needed)
-- No API key, no rate limits, works offline
-- Model is lazy-loaded on first embedding call (downloads ~420 MB on first run, then cached)
-- `embedder.py` fully rewritten: `run_in_executor` keeps async event loop free during CPU-bound encoding
-- `config.py`: removed `EMBED_BASE_URL`, `EMBED_API_KEY`; `EMBED_MODEL` now names the ST model
-
-### Dependencies Added ✅
-- `greenlet>=3.0.0` — required by SQLAlchemy async engine (was missing, caused startup crash)
-- `sentence-transformers>=3.0.0` — local embedding model
-
-### Database Setup ✅
-- `specdb` PostgreSQL database must exist before first run: `createdb -U postgres specdb`
-- Tables are created automatically by `init_db()` on startup via `Base.metadata.create_all`
-
----
-
-## What Was Completed (all items below were fully implemented)
-
-### 1. Streaming Ingest with Live Logs (`POST /ingest/stream`) ✅
-
-The current `/ingest` endpoint returns a single JSON blob at the end. There is no visibility into what's happening during a long DOCX ingest (parse → chunk → embed → store can take 30–60 seconds for large files).
-
-**What to build:** A new `POST /ingest/stream` SSE endpoint in `api/ingest.py` that yields timestamped `log` events at each stage, then a final `done` event with counts.
-
-**SSE event format:**
-```
-event: log
-data: {"ts": "14:32:01.452", "level": "INFO", "msg": "Parsing DOCX: TS29503.docx"}
-
-event: log
-data: {"ts": "14:32:02.103", "level": "INFO", "msg": "Parsed 45 clauses"}
-
-event: log
-data: {"ts": "14:32:02.110", "level": "INFO", "msg": "Chunked into 123 pieces (≤350 tokens each)"}
-
-event: log
-data: {"ts": "14:32:02.112", "level": "INFO", "msg": "Embedding 123 chunks (batch 1/4)..."}
-
-event: log
-data: {"ts": "14:32:08.340", "level": "INFO", "msg": "Embedding 123 chunks (batch 2/4)..."}
-
-event: log
-data: {"ts": "14:32:14.820", "level": "INFO", "msg": "Stored 123 vectors in ChromaDB (Rel-19)"}
-
-event: log
-data: {"ts": "14:32:14.900", "level": "INFO", "msg": "Stored 67 cross-references"}
-
-event: done
-data: {"chunks_created": 123, "endpoints_stored": 0, "duration_seconds": 13.4}
-```
-
-**Implementation notes:**
-- The generator must process embedding batch-by-batch (loop over `range(0, len(chunks), EMBED_BATCH_SIZE)`) and yield a log event between each batch, calling `run_in_executor(None, _encode_sync, batch_texts)` per batch
-- This requires exposing `_encode_sync` from `embedder.py` (make it module-level, it already is) and calling it directly in the ingest generator rather than via `embed_chunks()`
-- For ZIP files, log each contained file as it's processed
-- Frontend should call `/ingest/stream` instead of `/ingest`
-
-### 2. Log Events in Ask Pipeline ✅
-
-The `/ask/stream` endpoint currently only emits `sources`, `token`, `error`, `done` events. The user has no visibility into what's happening before tokens start streaming (which route was chosen, how many chunks were found, how many tokens are in the context).
-
-**What to add:** Emit `log` events at each pipeline step before the LLM stream starts.
-
-```python
-# In event_generator() inside ask.py, add these yields at each step:
-
-yield {"event": "log", "data": json.dumps({"ts": ts(), "msg": f"Route: {route.value}"})}
-
-# after embed_query:
-yield {"event": "log", "data": json.dumps({"ts": ts(), "msg": "Query embedded"})}
-
-# after hybrid_search:
-yield {"event": "log", "data": json.dumps({"ts": ts(), "msg": f"Found {len(chroma_chunks)} chunks (top RRF score: {chroma_chunks[0]['score']:.4f})"})}
-
-# after _fetch_structured:
-if structured_text:
-    yield {"event": "log", "data": json.dumps({"ts": ts(), "msg": f"Structured context: {len(structured_text)} chars"})}
-
-# after assemble_context (need to call it here to report tokens):
-yield {"event": "log", "data": json.dumps({"ts": ts(), "msg": f"Context: {ctx_tokens}/{MAX_CONTEXT_TOKENS} tokens, {len(used_chunks)} chunks included"})}
-
-yield {"event": "log", "data": json.dumps({"ts": ts(), "msg": "Streaming from LLM..."})}
-```
-
-**Note:** To report context token count, `assemble_context()` needs to be called in `ask.py` before passing to `stream_with_retry`, then pass the pre-assembled context directly. This means refactoring `stream_with_retry` to accept a pre-built prompt, or calling `assemble_context` + `count_tokens` in `ask.py` before the retry loop.
-
-### 3. Log Panel in `index.html` ✅
-
-The frontend currently has no way to display log events. A log panel needs to be added.
-
-**What to build:** A third section (or a sidebar/overlay) in `index.html` that:
-- Shows all `log` events from both ingest and ask operations with timestamps
-- Color-codes by level: INFO = `#8b949e`, WARNING = `#d29922`, ERROR = `#f85149`
-- Auto-scrolls to the latest entry
-- Has a "Clear" button
-- Is visible at all times (not hidden behind a tab)
-
-**Frontend changes needed:**
-- Add `<div id="log-panel">` with scrollable list of `<div class="log-entry">` elements
-- In the ingest fetch loop: switch from `fetch('/ingest', ...)` to SSE via `fetch('/ingest/stream', ...)` using the same ReadableStream pattern as the ask endpoint
-- In the ask SSE loop: handle `eventType === 'log'` by calling `appendLog(data)`
-- `appendLog(dataStr)`: parse JSON, create styled div, append to log panel, scroll to bottom
-
----
-
-## Data Flow (current, accurate)
-
-```
-INGEST (POST /ingest):
-  upload → detect ext (.docx/.yaml/.zip)
-  → parse  [docx_parser / yaml_parser / zip_handler]
-  → chunk_clauses                          [DOCX only]
-  → embed_chunks (Ollama nomic-embed-text)  [DOCX only]
-  → upsert_chunks → rebuild BM25           [DOCX only]
-  → persist_yaml (PostgreSQL)              [YAML only]
-  → persist_cross_refs                     [DOCX only, warning-only]
-  → return IngestResponse JSON
-
-ASK (POST /ask/stream):
-  question + release
-  → classify_query() → QueryRoute (CHROMA | POSTGRES | BOTH)
-  → extract_entities()
-  → embed_query() [same Ollama nomic-embed-text model]
-  → hybrid_search (cosine + BM25 RRF)     [if CHROMA or BOTH]
-  → _fetch_structured (PostgreSQL)        [if POSTGRES or BOTH]
-  → assemble_context (≤ 1800 tokens)
-  → build_prompt
-  → stream_with_retry
-       attempt 1: stream tokens
-       on LLMOverflowError (HTTP 400): halve chroma_chunks, retry
-  → SSE events: sources → tokens → done
-```
-
----
-
-## Key Interfaces
-
-**`stream_with_retry` yield protocol:**
-```
-("__sources__", list[dict])   — first, includes used_chunks from assemble_context
-(token_string, [])            — one per LLM output token
-("__error__", [])             — on failure (re-emitted before __done__)
-("__done__", [])              — always the final yield
-```
-
-**`hybrid_search` result dict:**
-```python
-{"chunk_id": str, "text": str, "score": float,
- "spec_id": str, "release": str, "clause_id": str, "clause_title": str, "page": int}
-```
-
-**`IngestResponse` fields:**
-```python
-filename, files_processed: list[str], chunks_created: int,
-endpoints_stored: int, data_types_stored: int, cross_refs_stored: int,
-files_skipped: list[str], duration_seconds: float
-```
-
----
-
-## Known Issues / Notes
-
-- **Embedding via Ollama** — `nomic-embed-text` must be pulled (`ollama pull nomic-embed-text`) and Ollama must be running before the server starts. No lazy-load; all calls go to the Ollama HTTP API.
-- **PostgreSQL `specdb` must be created manually** before first run: `createdb -U postgres specdb`
-- **VS Code shows `asyncpg`, `greenlet` etc. as "not installed"** — this is a Python interpreter mismatch in VS Code. All packages are in `.venv`. Select the `.venv` interpreter in VS Code to fix.
-- **LLM is on a local network server** (`192.168.1.80`) — ask endpoint will hang if that server is unreachable. The 120s httpx timeout in `stream_llm` is the only guard.
-- **ChromaDB BM25 state is in-memory** — rebuilt from ChromaDB on startup via `rebuild_all_bm25()` in lifespan. No persistence for BM25; always rebuilt from stored documents.
+1. `spec_id` format is always `'29.503'` (two digits, dot, three digits). Never a temp filename, never `'29503'`.
+2. `hint_filename` must always be passed to `parse_yaml()` when reading from a tempfile.
+3. `UNIQUE(spec_id, type_name)` on `data_types` — same type from same spec across multiple YAMLs must deduplicate.
+4. `data_types` is keyed at spec level, not API level — a type defined in `Nudm_UECM.yaml` is the same entity as the same type referenced in `Nudm_SDM.yaml`.
+5. `cross_refs.target_spec_id` is plain TEXT — no FK. External specs (29.571 etc.) are referenced but not ingested; leave them `resolved=False`.
+6. `resolved` is set by a sweep after ingest (`resolve_cross_refs()`), never during parse time.
+7. Chunks are retrieval artifacts only — they live in ChromaDB, never in PostgreSQL.
+8. All token counting uses `tiktoken cl100k_base` via `generation/assembler.py:count_tokens()`.
+9. All DB calls must be async (`AsyncSession`). No sync SQLAlchemy anywhere.
+10. `stream=True` on every LLM call — never wait for a full response.

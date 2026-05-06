@@ -21,7 +21,7 @@ from parsers.docx_parser import parse_docx
 from parsers.yaml_parser import parse_yaml, ParsedYaml
 from parsers.zip_handler import extract_and_route
 from retrieval.embedder import EmbedError, embed_chunks, embed_texts
-from retrieval.structured_store import persist_cross_refs, persist_yaml
+from retrieval.structured_store import persist_cross_refs, persist_yaml, resolve_cross_refs
 from retrieval.vector_store import get_collection, upsert_chunks
 
 logger = logging.getLogger(__name__)
@@ -167,6 +167,11 @@ async def _ingest_docx_bytes(
 
         _update_graph_docx(spec_id, release, clauses, cross_refs)
 
+        try:
+            await resolve_cross_refs(db)
+        except Exception:
+            logger.warning("_ingest_docx_bytes: resolve_cross_refs failed, continuing")
+
     finally:
         Path(tmp.name).unlink(missing_ok=True)
 
@@ -192,9 +197,13 @@ async def _ingest_yaml_bytes(
         tmp.flush()
         tmp.close()
 
-        parsed: ParsedYaml = parse_yaml(tmp.name, release)
+        parsed: ParsedYaml = parse_yaml(tmp.name, release, hint_filename=filename)
         counts = await persist_yaml(parsed, db)
         _update_graph_yaml(parsed, parsed.spec_id, release)
+        try:
+            await resolve_cross_refs(db)
+        except Exception:
+            logger.warning("_ingest_yaml_bytes: resolve_cross_refs failed, continuing")
     finally:
         Path(tmp.name).unlink(missing_ok=True)
 
@@ -272,6 +281,11 @@ async def _ingest_zip_bytes(
         n_data_types += counts.get("data_types", 0)
         files_processed.append(parsed.api_name)
         _update_graph_yaml(parsed, parsed.spec_id, release)
+
+    try:
+        await resolve_cross_refs(db)
+    except Exception:
+        logger.warning("_ingest_zip_bytes: resolve_cross_refs failed, continuing")
 
     return {
         "files_processed": files_processed,
@@ -422,7 +436,7 @@ async def _stream_yaml(
         tmp.close()
 
         yield _log(f"Parsing YAML: {filename}")
-        parsed = parse_yaml(tmp.name, release)
+        parsed = parse_yaml(tmp.name, release, hint_filename=filename)
         yield _log(f"Parsed API: {parsed.api_name}")
 
         counts = await persist_yaml(parsed, db)

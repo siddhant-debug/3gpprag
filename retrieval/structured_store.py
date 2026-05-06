@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -264,6 +264,42 @@ async def persist_yaml(parsed: ParsedYaml, session: AsyncSession) -> dict:
         api_row.id, dt_count, ep_count,
     )
     return {"api_id": api_row.id, "data_types": dt_count, "endpoints": ep_count, "skipped": False}
+
+
+async def resolve_cross_refs(session: AsyncSession) -> int:
+    """Mark cross_refs resolved=True where target_spec_id is a known ingested spec.
+
+    A spec is "known" if it appears in the apis table (YAML path) or ChromaDB (DOCX path).
+    Returns the number of rows updated.
+    """
+    from retrieval.vector_store import get_all_chroma_meta
+
+    known_specs: set[str] = set()
+
+    # Specs ingested via YAML path (PostgreSQL)
+    pg_specs = (await session.execute(select(Api.spec_id).distinct())).scalars().all()
+    known_specs.update(pg_specs)
+
+    # Specs ingested via DOCX path (ChromaDB)
+    for row in get_all_chroma_meta():
+        sid = row.get("spec_id")
+        if sid:
+            known_specs.add(sid)
+
+    if not known_specs:
+        return 0
+
+    stmt = (
+        update(CrossRef)
+        .where(CrossRef.target_spec_id.in_(list(known_specs)))
+        .where(CrossRef.resolved.is_(False))
+        .values(resolved=True)
+    )
+    result = await session.execute(stmt)
+    await session.commit()
+    n = result.rowcount
+    logger.info("resolve_cross_refs: marked %d rows resolved (known specs: %s)", n, sorted(known_specs))
+    return n
 
 
 async def persist_cross_refs(refs: list[dict], session: AsyncSession) -> int:

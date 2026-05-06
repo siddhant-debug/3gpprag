@@ -135,6 +135,7 @@ def upsert_chunks(
             "clause_id":    chunk.clause_id,
             "clause_title": chunk.clause_title,
             "page":         chunk.page if chunk.page is not None else -1,
+            "parent_id":    chunk.parent_id or "",
         })
 
     collection.upsert(

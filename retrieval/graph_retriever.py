@@ -180,7 +180,6 @@ def expand_with_graph(
                     if cl.get("type") == "clause":
                         e_targets.append((spec_id, cl["clause_id"], "HAS_DATA_TYPE"))
                         provenance.append({"from_node": node, "to_node": spec_clause_node, "rel": "HAS_DATA_TYPE"})
-                        break  # one clause hint per dtype is enough
 
     if e_targets:
         expanded = _fetch_clause_chunks(collection, e_targets, seen_chunk_ids, "entity")

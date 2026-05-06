@@ -123,7 +123,7 @@ def _handle_yaml(
             tmp.write(data)
             tmp_path = tmp.name
         try:
-            parsed = parse_yaml(tmp_path, release=release)
+            parsed = parse_yaml(tmp_path, release=release, hint_filename=basename)
         finally:
             Path(tmp_path).unlink(missing_ok=True)
         return [parsed], False

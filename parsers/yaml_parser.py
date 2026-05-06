@@ -67,19 +67,24 @@ class ParsedYaml:
 
 # ── Public API ────────────────────────────────────────────────────────────────
 
-def parse_yaml(path: str | Path, release: str | None = None) -> ParsedYaml:
+def parse_yaml(
+    path: str | Path,
+    release: str | None = None,
+    hint_filename: str | None = None,
+) -> ParsedYaml:
     path = Path(path)
-    logger.info("parse_yaml: %s", path.name)
+    source_name = hint_filename or path.name
+    logger.info("parse_yaml: %s", source_name)
 
     with open(path, encoding="utf-8") as fh:
         doc = yaml.safe_load(fh)
 
     if not isinstance(doc, dict):
-        raise ValueError(f"Expected a YAML mapping at top level in {path.name}")
+        raise ValueError(f"Expected a YAML mapping at top level in {source_name}")
 
     info        = doc.get("info", {})
     version_str = str(info.get("version", ""))
-    spec_id     = _infer_spec_id(path.name)
+    spec_id     = _infer_spec_id(source_name)
 
     # externalDocs.description often contains the TS release version (e.g. "version 19.6.0")
     ext_docs    = doc.get("externalDocs") or {}

@@ -12,6 +12,12 @@ source .venv/bin/activate
 # Run dev server
 uvicorn api.main:app --reload --port 8000
 
+# Run all tests
+pytest
+
+# Run a single test file
+pytest tests/test_graph_store.py -v
+
 # Smoke-test generation layer (no network required)
 .venv/bin/python -c "
 from generation.assembler import count_tokens, assemble_context, build_prompt
@@ -38,24 +44,36 @@ The system answers natural-language questions about 3GPP specs by combining sema
 
 ZIP files route internally to both paths via `parsers/zip_handler.py`.
 
+After ingest, `graph/graph_builder.py` incrementally updates the in-memory knowledge graph from the newly stored chunks and PostgreSQL entities.
+
 ### Query pipeline (ask time)
 
 ```
-classify_query()  →  QueryRoute (CHROMA | POSTGRES | BOTH)
-embed_query()     →  hybrid_search() [cosine + BM25 RRF, if CHROMA/BOTH]
-_fetch_structured()              [if POSTGRES/BOTH]
-assemble_context()  ≤ MAX_CONTEXT_TOKENS (default 4000)  # Note: actual value controlled by MAX_CONTEXT_TOKENS in .env
+classify_query()        →  QueryRoute (CHROMA | POSTGRES | BOTH) + entity extraction
+graph_retriever.seed()  →  entity-based seed chunk selection from knowledge graph
+embed_query()           →  hybrid_search() [cosine + BM25 RRF, if CHROMA/BOTH]
+_fetch_structured()     →  [if POSTGRES/BOTH]
+assemble_context()      ≤  MAX_CONTEXT_TOKENS (controlled by .env, default 4000)
 build_prompt()
-stream_with_retry()  →  SSE tokens
+stream_with_retry()     →  SSE tokens
 ```
 
-`retrieval/classifier.py` is pure keyword matching — zero LLM calls.
+`retrieval/classifier.py` is pure keyword matching — zero LLM calls. It also extracts entities (api_name, data_type, spec_id, clause_id) from the question text for graph seeding.
+
+### Knowledge graph
+
+`graph/store.py` holds a NetworkX `MultiDiGraph` singleton rebuilt from ChromaDB + PostgreSQL at every server startup (not persisted to disk). `graph/graph_builder.py` extends it incrementally on each ingest. `retrieval/graph_retriever.py` uses the graph to seed the hybrid search with entity-relevant chunks before the vector query runs.
+
+Node types: `spec`, `clause`, `api`, `dtype`, `endpoint`, `attribute`.  
+Edge types: `CONTAINS`, `HAS_PARENT`, `CITES`, `DEFINES`, `HAS_ENDPOINT`, `HAS_DATA_TYPE`.
+
+Because the graph is rebuilt on startup, a restart is required to reflect data ingested in a previous session if the server was stopped and `rebuild_from_db()` didn't run.
 
 ### Token budget rules (never violate)
 
 - All token counting uses `generation/assembler.py:count_tokens()` (tiktoken cl100k_base). Do not use word-split estimates anywhere.
-- `MAX_CONTEXT_TOKENS = 4000` (default) enforced by `assemble_context()` before every LLM call. # Note: actual value controlled by MAX_CONTEXT_TOKENS in .env
-- `LLM_MAX_TOKENS = 800` hard ceiling; context window is 4096 total.
+- `MAX_CONTEXT_TOKENS = 4000` (default) enforced by `assemble_context()` before every LLM call.
+- `LLM_MAX_TOKENS = 350` (default) hard ceiling; context window is 4096 total.
 - `MAX_CHUNK_TOKENS = 350` per stored chunk, counted at ingest time.
 
 ### ChromaDB collection naming
@@ -73,6 +91,8 @@ Yields tuples `(type, payload)`:
 - `(token_string, [])` — one per LLM token
 - `("__error__", [])` — on failure
 - `("__done__", [])` — always last; generator never raises
+
+On context overflow, `stream_with_retry` drops sources and retries with a reduced chunk set — the retry logic lives in `generation/llm.py`.
 
 ### Database
 
